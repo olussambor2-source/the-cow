@@ -17,11 +17,14 @@ function verify(condition, message) {
 
 export function loadConfig(env = process.env) {
   verify(env.DISCORD_TOKEN?.trim(), 'Set DISCORD_TOKEN.');
-  verify(env.DATABASE_URL?.trim(), 'Set DATABASE_URL.');
+  const databaseUrl = env.DATABASE_URL?.trim() || null;
+  const dataDir = env.COW_DATA_DIR?.trim() || null;
+  verify(Boolean(databaseUrl) !== Boolean(dataDir), 'Set one of DATABASE_URL or COW_DATA_DIR.');
   const raw = JSON.parse(env.COW_CONFIG || readFileSync('config.json', 'utf8'));
   const config = {
     token: env.DISCORD_TOKEN.trim(),
-    databaseUrl: env.DATABASE_URL.trim(),
+    databaseUrl,
+    dataDir,
     guildId: raw.guildId,
     payoutRecipientId: raw.payoutRecipientId || null,
     giveawayCategoryId: raw.giveawayCategoryId,

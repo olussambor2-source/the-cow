@@ -12,10 +12,8 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@electric-sql/pglite": "0.5.17",
     "discord.js": "14.28.1",
     "pg": "8.23.1"
-  },
-  "devDependencies": {
-    "@electric-sql/pglite": "^0.5.0"
   }
 }

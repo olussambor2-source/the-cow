@@ -2,7 +2,7 @@
 
 The Cow is a Discord bot for Aiden Moo’s building server. It handles builder ranks and payouts, staff applications and moderation, and giveaways with private payout tickets.
 
-The bot runs on Node.js 24 and PostgreSQL. Discord orders, payouts, giveaway winners, and due reminders are saved in PostgreSQL so the bot can resume after a restart. Run one instance for one Discord server.
+The bot runs on Node.js 24. It can save records in a persistent directory using embedded PostgreSQL or connect to a PostgreSQL service. The database holds orders, payouts, giveaway winners, and due reminders so the bot can resume after a restart. Run one instance for one Discord server.
 
 ## Set up Discord
 
@@ -30,6 +30,22 @@ npm start
 ```
 
 Fill in `.env` and `config.json` before running `npm start`. If you already have PostgreSQL, set `DATABASE_URL` to an empty database you can create tables in and skip the Docker command. The first start creates the tables and registers slash commands on the configured Discord server. Keep local credentials in `.env`.
+
+## Deploy on Wispbyte
+
+1. Create a free server on Wispbyte, select Node.js 24, and use one instance of the bot. Wispbyte requires a client-panel visit at least once every 14 days to keep a free server running.
+2. Upload and extract the repo’s source files into the server file manager. The folder the bot runs from needs `package.json`, `package-lock.json`, and `src/`. Keep that directory when applying updates.
+3. In **Startup**, set the command to `npm ci --omit=dev && npm start`. Set the runtime variables below and start the bot. Uploading config.json through the file manager also works in place of `COW_CONFIG`.
+
+   | Variable | Value |
+   | --- | --- |
+   | `DISCORD_TOKEN` | Bot token from Discord |
+   | `COW_DATA_DIR` | `./data` |
+   | `COW_CONFIG` | Contents of the filled-in JSON config, when using a runtime variable |
+
+4. Confirm the console says **The Cow is ready** in the correct Discord server. Keep `data/` on the persistent server disk. To back up the directory, stop the bot, archive and download `data/`, and start the bot again. Keep the backup private because it contains server records.
+
+[Wispbyte setup](https://wispbyte.com/kb/getting-started) · [Wispbyte startup settings](https://wispbyte.com/kb/startup-settings)
 
 ## Deploy on Northflank
 

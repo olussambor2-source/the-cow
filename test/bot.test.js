@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PGlite } from '@electric-sql/pglite';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Collection } from 'discord.js';
 import { commands } from '../src/commands.js';
-import { migrate, one } from '../src/database.js';
+import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js';
 import { advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
 import { bookOrder, logOrder, markPaid, payoutTotals, runBuilderNotices } from '../src/orders.js';
 import { amount, cut, DAY, LEVEL, promotionDate, timeoutLimit } from '../src/rules.js';
@@ -29,30 +31,38 @@ const config = {
 };
 
 async function database(t) {
-  const sql = await PGlite.create();
-  t.after(() => sql.close());
-  // PGlite uses a single connection. Queue explicit transactions like a one-client pool.
-  let tail = Promise.resolve();
-  const db = {
-    query: (command, args) => sql.query(command, args),
-    async connect() {
-      const previous = tail;
-      let release;
-      tail = new Promise((resolve) => { release = resolve; });
-      await previous;
-      return {
-        async query(command, args) {
-          if (command.startsWith('CREATE TABLE IF NOT EXISTS cow_server')) return sql.exec(command);
-          const result = await sql.query(command, args);
-          return { ...result, rowCount: result.affectedRows };
-        },
-        release,
-      };
-    },
-  };
+  const db = await openEmbeddedDatabase();
+  t.after(() => db.end());
   await migrate(db, GUILD);
   return db;
 }
+
+test('the hosted database preserves records and unpaid balances after a restart', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'the-cow-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const db = await connect({ dataDir: join(root, 'data') });
+  const actor = fakeMember(BUILDER, ['test']);
+  const paid = 90071992547409930n;
+  try {
+    await migrate(db, GUILD);
+    await logOrder({ db, actor, config }, { requestId: 'restart-test', title: 'Build', paid, expenses: 10n });
+    await db.query("INSERT INTO giveaways (id, host_id, prize, channel_id, ends_at, next_notice_at) " +
+      "VALUES ('restart-giveaway', $1, '100M', 'channel', now() + interval '1 day', now() + interval '1 day')", [HOST]);
+  } finally {
+    await db.end();
+  }
+  const reopened = await connect({ dataDir: join(root, 'data') });
+  try {
+    await migrate(reopened, GUILD);
+    const persisted = await payoutTotals(reopened);
+    assert.equal(BigInt(persisted.revenue), paid);
+    assert.equal(BigInt(persisted.unpaid), cut(paid, 75));
+    const giveaway = await one(reopened, "SELECT next_notice_at > now() AS scheduled FROM giveaways WHERE id = 'restart-giveaway'");
+    assert.equal(giveaway.scheduled, true);
+  } finally {
+    await reopened.end();
+  }
+});
 
 test('slash commands serialize and register the specified command paths', () => {
   const byName = new Map(commands().map((command) => [command.name, command]));

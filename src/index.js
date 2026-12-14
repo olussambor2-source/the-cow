@@ -16,7 +16,7 @@ const allowedMentions = { parse: [] };
 
 async function main() {
   const config = loadConfig();
-  const db = connect(config.databaseUrl);
+  const db = await connect(config);
   const client = new Client({
     intents: [GatewayIntentBits.Guilds],
     allowedMentions,
@@ -36,7 +36,7 @@ async function main() {
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   client.on(Events.Error, (error) => console.warn('Discord client error', error.code ?? error.name));
-  db.on('error', (error) => console.warn('PostgreSQL connection error', error.code ?? error.name));
+  db.on?.('error', (error) => console.warn('PostgreSQL connection error', error.code ?? error.name));
 
   try {
     await migrate(db, config.guildId);
