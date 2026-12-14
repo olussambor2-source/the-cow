@@ -6,7 +6,7 @@ import { LEVEL, MAX_PROOF, ensure, isId, levelOf } from './rules.js';
 const mutedMentions = { parse: [] };
 const memberTicketPermissions = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
-  PermissionFlagsBits.AttachFiles, PermissionFlagsBits.UseApplicationCommands,
+  PermissionFlagsBits.AttachFiles,
 ];
 const closedTicketPermissions = {
   ViewChannel: true,
@@ -116,11 +116,15 @@ async function ensureTicket(ctx, id) {
     const matches = (channel) => channel?.type === ChannelType.GuildText &&
       channel.parentId === ctx.config.giveawayCategoryId && channel.topic === topic;
     let ticket = channels.find(matches);
+    const me = await ctx.guild.members.fetchMe();
+    const attendeePermissions = [...memberTicketPermissions];
+    if (me.permissions.has(PermissionFlagsBits.UseApplicationCommands)) {
+      attendeePermissions.push(PermissionFlagsBits.UseApplicationCommands);
+    }
     const permissionOverwrites = [
       { id: ctx.guild.id, type: 0, deny: [PermissionFlagsBits.ViewChannel] },
-      { id: ctx.client.user.id, type: 1, allow: [...memberTicketPermissions, PermissionFlagsBits.ManageChannels,
-        PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageMessages] },
-      ...[row.host_id, row.winner_id].map((userId) => ({ id: userId, type: 1, allow: memberTicketPermissions })),
+      { id: ctx.client.user.id, type: 1, allow: memberTicketPermissions },
+      ...[row.host_id, row.winner_id].map((userId) => ({ id: userId, type: 1, allow: attendeePermissions })),
     ];
     if (ticket) {
       await ticket.permissionOverwrites.set(permissionOverwrites);
@@ -199,8 +203,12 @@ async function closeTicket(ctx, id, ticket) {
     const row = await one(tx, 'SELECT * FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     if (!row.proof_delivered_at || row.closed_at) return;
     await sendOnce(ticket, `closed:${id}`, { content: 'Payout proof delivered. This ticket is closed.' });
+    const me = await ctx.guild.members.fetchMe();
+    const botRights = ticket.permissionsFor(me);
+    const permittedOverrides = Object.fromEntries(Object.entries(closedTicketPermissions)
+      .filter(([permission]) => botRights?.has(PermissionFlagsBits[permission])));
     for (const userId of [row.host_id, row.winner_id]) {
-      await ticket.permissionOverwrites.create(userId, closedTicketPermissions,
+      await ticket.permissionOverwrites.create(userId, permittedOverrides,
         { type: 1, reason: 'Giveaway payout completed' });
     }
     await ticket.setName(`closed-giveaway-${id}`);

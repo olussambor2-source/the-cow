@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Collection } from 'discord.js';
+import { Collection, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { commands } from '../src/commands.js';
 import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js';
 import { advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
@@ -171,7 +171,12 @@ test('giveaways draw once, persist 24-hour notices, send proof, and close the pr
   const messages = [];
   const edits = [];
   const closed = [];
+  const permissions = new PermissionsBitField([
+    PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles,
+  ]);
   const ticket = {
+    permissionsFor: () => permissions,
     id: 'ticket',
     send: async (body) => messages.push({ to: 'ticket', body }),
     setName: async (name) => closed.push(name),
@@ -184,10 +189,15 @@ test('giveaways draw once, persist 24-hour notices, send proof, and close the pr
     db, config,
     guild: {
       id: GUILD,
+      members: { fetchMe: async () => ({ permissions }) },
       channels: {
         fetch: async (id) => id ? (id === ticket.id ? ticket : publicChannel) : new Collection(),
         create: async (details) => {
           assert.deepEqual(details.permissionOverwrites.map((overwrite) => overwrite.id), [GUILD, 'bot', HOST, WINNER]);
+          for (const override of details.permissionOverwrites.slice(1)) {
+            assert(!override.allow.includes(PermissionFlagsBits.ManageRoles));
+            assert(!override.allow.includes(PermissionFlagsBits.UseApplicationCommands));
+          }
           return ticket;
         },
       },
