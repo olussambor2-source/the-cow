@@ -1,2 +1,96 @@
-# the-cow
-The Cow Discord bot for builder payouts, staff management, and giveaways.
+# The Cow
+
+The Cow is a Discord bot for Aiden Moo’s building server. It handles builder ranks and payouts, staff applications and moderation, and giveaways with private payout tickets.
+
+The bot runs on Node.js 24 and PostgreSQL. Discord orders, payouts, giveaway winners, and due reminders are saved in PostgreSQL so the bot can resume after a restart. Run one instance for one Discord server.
+
+## Set up Discord
+
+1. Have Aiden or the person who will maintain the bot create an app called **The Cow** in the [Discord Developer Portal](https://discord.com/developers/applications). On the **Bot** page, generate the bot token and save it in a password manager or a deployment secret. Keep it out of GitHub.
+2. On the app’s **Installation** page use **Guild Install** with the `bot` and `applications.commands` scopes. Select **View Channels**, **Send Messages**, **Read Message History**, **Attach Files**, **Manage Channels**, **Manage Roles**, **Manage Messages**, **Moderate Members**, and **Ban Members**. Install it in a test server first. Keep the **Interactions Endpoint URL** empty. The Cow connects to Discord through the Gateway using the standard Guilds intent.
+3. Create or identify the Discord roles for each builder and management rank, plus Manager, Muted, and any minor roles such as Scammer and Booster. Move The Cow’s bot role above the roles it will assign and the members it will moderate. Put each ladder in the order shown below. The bot uses the actual Discord server owner for Owner access.
+4. Keep staff ladder, builder, mute, and minor roles free of native moderation and admin permissions. This lets The Cow enforce rank limits for its commands. Review any native permissions granted through other roles as well. A Booster role on the minor-role list must be a regular role you created.
+5. For **Muted**, deny text posting, thread posting, and speaking in the appropriate category or channel permissions, and sync related channels to their categories. Review any individual or role-specific overrides that grant those permissions. An indefinite mute lasts until `/mod unsilence`. Members can still use their Discord DMs.
+6. Create a category for private giveaway tickets, allow the bot to manage channels and permission overrides there, and leave category space for new tickets. The bot creates explicit access for the host and winner. Discord’s Owner and Administrator access still applies.
+7. In Discord, turn on **Developer Mode** and right-click the server, roles, and ticket category to copy their IDs. Start with [config.example.json](config.example.json) and fill in the IDs. Delete unused entries from `minorRoles`. Leave `payoutRecipientId` empty to DM the server owner. Set it to Aiden’s Discord user ID if he should receive builder payout reminders on the test or live server.
+
+[Discord bot setup](https://docs.discord.com/developers/quick-start/getting-started) · [Discord role hierarchy](https://support.discord.com/hc/en-us/articles/214836687-Discord-Roles-and-Permissions)
+
+## Run locally
+
+Install Node.js 24 and have access to PostgreSQL. You can use Docker to start a local database with the settings from `.env.example`.
+
+```sh
+cp .env.example .env
+cp config.example.json config.json
+docker compose up -d database
+npm ci
+npm test
+npm start
+```
+
+Fill in `.env` and `config.json` before running `npm start`. If you already have PostgreSQL, set `DATABASE_URL` to an empty database you can create tables in and skip the Docker command. The first start creates the tables and registers slash commands on the configured Discord server. Keep local credentials in `.env`.
+
+## Deploy on Northflank
+
+1. In Northflank, choose **Developer Sandbox** and use a project on Northflank Cloud.
+2. Under Git integrations, link GitHub and grant access to this private repo. Create a **Combined Service** pointing to the `main` branch. Choose **Dockerfile** from the repo root, set one instance, and leave the public ports empty.
+3. Add a private PostgreSQL database to the same project. Copy its internal connection URI into the service’s runtime variables under `DATABASE_URL`, or link its PostgreSQL URI secret with the alias `DATABASE_URL`.
+4. Add the other runtime secrets below. Use the config for the server where you’re deploying.
+
+   | Variable | Value |
+   | --- | --- |
+   | `DISCORD_TOKEN` | Bot token from Discord |
+   | `DATABASE_URL` | Internal PostgreSQL URI |
+   | `COW_CONFIG` | Entire contents of the filled-in JSON config |
+
+5. Deploy and look for **The Cow is ready** in the logs. Try a small giveaway with a second member before using it live. Confirm the host can receive DMs, the winner can see the ticket, proof arrives, and the ticket becomes read-only.
+6. Deploy the production instance against Aiden’s server and its own database. If you also test the same Discord app elsewhere, keep the test process and database separate. Back up the production PostgreSQL database to preserve payout records.
+
+[Northflank deployment guide](https://northflank.com/docs/v1/application/getting-started/build-and-deploy-your-code) · [Northflank PostgreSQL setup](https://northflank.com/docs/v1/application/databases-and-persistence/deploy-databases-on-northflank/deploy-postgresql-on-northflank)
+
+## Build orders and payouts
+
+| Command | Use |
+| --- | --- |
+| `/order quote` | Book a build with the quote and optional estimated expenses. Save the quote ID. |
+| `/logorder` | Enter what the buyer paid, plus an optional quote ID and actual expenses. The bot records your cut and progress. |
+| `/order cancel` | Cancel an open quote you own. Owner and Manager can cancel any open quote. |
+| `/view payout` | View open quote estimates, actual profit and loss, payouts, and orders. Owner and Manager can filter by builder or payment status. |
+| `/payout record` | Owner and Manager mark an order’s builder payout paid after sending the money. |
+
+Amounts support whole units and suffixes such as `100M` and `2.5B`. The Cow rounds the builder's cut down to the nearest whole unit. It treats blank expenses as zero. Expected net uses the quote, estimated expenses, and the builder’s rate when quoted. Actual profit or loss uses the buyer’s payment, actual expenses, and the rate at completion. Paid status tracks whether the builder received their cut. Aiden receives one daily DM while builder payouts are outstanding. Keep DMs from the server enabled on that account.
+
+| Builder rank | Rate | Automatic promotion for a new Test Builder |
+| --- | ---: | --- |
+| Test Builder | 75% | First five completed builds |
+| Trial Builder | 80% | From the sixth build |
+| Builder | 85% | From the eleventh build |
+| Sr. Builder | 90% | From the sixteenth build |
+
+Builds 5, 10, and 15 pay at the previous rank before triggering the promotion. A manual rank change starts a fresh count of five builds at that rank. For an existing builder, the Owner or Manager can import up to four builds of progress at their current rank using `/staff baseline`.
+
+## Staff and moderation
+
+Use `/apply` to apply as a builder or management staff member. Owner and Manager can view, approve, and reject applications using `/staff`. Approved applicants start as Test Builder or Trial Helper. Manual promotions and demotions move one rank at a time. Manager commands are restricted by the staff hierarchy, including protection for the Owner and other Managers.
+
+| Management rank | Minimum time before the next rank | Additional authority |
+| --- | --- | --- |
+| Trial Helper | Owner or Manager judgment | Delete messages and assign approved minor roles |
+| Helper | 35 days | Timeouts up to 24 hours |
+| Jr. Mod | 45 days | Timeouts up to 7 days |
+| Mod | 50 days | Indefinite server mutes |
+| Sr. Mod | 55 days | Higher place in the staff hierarchy |
+| Jr. Admin | 60 days | Higher place in the staff hierarchy |
+| Admin | 67 days | Permanent bans and unbans |
+| Sr. Admin | Top management staff rank | Higher place in the staff hierarchy |
+
+Time is counted at the current rank. Owner and Manager make the promotion decision after the minimum. Use `/staff baseline` to import current staff with their existing days in rank. Use `/mod` for staff moderation actions. Discord role permissions and the bot’s rank checks both apply.
+
+## Giveaways
+
+1. Management staff use `/giveaway start` with a prize, duration in minutes, and optional channel. Members click **Enter giveaway**. The host can run `/giveaway end` to draw early.
+2. At the draw, The Cow picks one entrant, updates the giveaway post, and opens a private ticket. It DMs the host with the winner and repeats every 24 hours while payout proof is outstanding.
+3. The host uses `/giveaway proof` in the private ticket with a receipt or screenshot of up to 8 MiB. The bot stops reminders, sends the proof to the winner, and makes the ticket read-only. If Discord blocks a DM, the bot posts the notice or proof in the private ticket so the participants can still see it.
+
+Run `npm test` to check the payout math, rank boundaries, ledger, and giveaway state transitions. The tests use an embedded PostgreSQL engine and simulate Discord messages.

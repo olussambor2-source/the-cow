@@ -1,0 +1,27 @@
+{
+  "guildId": "",
+  "payoutRecipientId": "",
+  "giveawayCategoryId": "",
+  "managerRoleId": "",
+  "muteRoleId": "",
+  "minorRoles": {
+    "scammer": "",
+    "booster": ""
+  },
+  "builderRoles": {
+    "test": "",
+    "trial": "",
+    "builder": "",
+    "sr-builder": ""
+  },
+  "managementRoles": {
+    "trial-helper": "",
+    "helper": "",
+    "jr-mod": "",
+    "mod": "",
+    "sr-mod": "",
+    "jr-admin": "",
+    "admin": "",
+    "sr-admin": ""
+  }
+}
