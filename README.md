@@ -7,8 +7,8 @@ The bot runs on Node.js 24. It can save records in a persistent directory using 
 ## Set up Discord
 
 1. Have Aiden or the person who will maintain the bot create an app called **The Cow** in the [Discord Developer Portal](https://discord.com/developers/applications). On the **Bot** page, generate the bot token and save it in a password manager or a deployment secret. Keep it out of GitHub.
-2. On the app’s **Installation** page use **Guild Install** with the `bot` and `applications.commands` scopes. Select **View Channels**, **Send Messages**, **Read Message History**, **Attach Files**, **Manage Channels**, **Manage Roles**, **Manage Messages**, **Moderate Members**, and **Ban Members**. Install it in a test server first. Keep the **Interactions Endpoint URL** empty. The Cow connects to Discord through the Gateway using the standard Guilds intent.
-3. Create or identify the Discord roles for each builder and management rank, plus Manager, Muted, and any minor roles such as Scammer and Booster. Move The Cow’s bot role above the roles it will assign and the members it will moderate. Put each ladder in the order shown below. The bot uses the actual Discord server owner for Owner access.
+2. On the app’s **Installation** page use **Guild Install** with the `bot` and `applications.commands` scopes. Select **View Channels**, **Send Messages**, **Read Message History**, **Attach Files**, **Use Application Commands**, **Manage Channels**, **Manage Roles**, **Manage Messages**, **Moderate Members**, and **Ban Members**. Install it in a test server first. Keep the **Interactions Endpoint URL** empty. The Cow connects to Discord through the Gateway using the standard Guilds intent.
+3. Create or identify the Discord roles for each builder and management rank, plus Manager, Muted, and any minor roles such as Scammer and Booster. Move The Cow’s bot role above the roles it will assign and the members it will moderate. Put each ladder in the order shown below. The bot uses the actual Discord server owner for Owner access. Enable **Use Application Commands** for your member role in the channels where members should run the bot.
 4. Keep staff ladder, builder, mute, and minor roles free of native moderation and admin permissions. This lets The Cow enforce rank limits for its commands. Review any native permissions granted through other roles as well. A Booster role on the minor-role list must be a regular role you created.
 5. For **Muted**, deny text posting, thread posting, and speaking in the appropriate category or channel permissions, and sync related channels to their categories. Review any individual or role-specific overrides that grant those permissions. An indefinite mute lasts until `/mod unsilence`. Members can still use their Discord DMs.
 6. Create a category for private giveaway tickets, allow the bot to manage channels and permission overrides there, and leave category space for new tickets. The bot creates explicit access for the host and winner. Discord’s Owner and Administrator access still applies.
@@ -41,7 +41,7 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
    node --input-type=module -e "import { connect } from './src/database.js'; const db = await connect({ dataDir: './data' }); await db.end()"
    ```
 
-4. In **Startup**, set the command to `npm ci --omit=dev && exec node --max-old-space-size=96 --env-file-if-exists=.env src/index.js`. Set the runtime variables below and start the bot. Uploading config.json through the file manager also works in place of `COW_CONFIG`.
+4. In **Startup**, set the command to `npm ci --omit=dev && exec node --max-old-space-size=96 --liftoff-only --wasm-num-compilation-tasks=1 --no-wasm-dynamic-tiering --env-file-if-exists=.env src/index.js`. Set the runtime variables below and start the bot. Uploading config.json through the file manager also works in place of `COW_CONFIG`.
 
    | Variable | Value |
    | --- | --- |
