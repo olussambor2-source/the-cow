@@ -35,7 +35,13 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
 
 1. Create a free server on Wispbyte, select Node.js 24, and use one instance of the bot. Wispbyte requires a client-panel visit at least once every 14 days to keep a free server running.
 2. Upload and extract the repo’s source files into the server file manager. The folder the bot runs from needs `package.json`, `package-lock.json`, and `src/`. Keep that directory when applying updates.
-3. In **Startup**, set the command to `npm ci --omit=dev && npm start`. Set the runtime variables below and start the bot. Uploading config.json through the file manager also works in place of `COW_CONFIG`.
+3. Before the first start on Wispbyte, initialize an empty database from your local repo so the host can open it within its memory limit. Run `npm ci`, then run the command below while the local `data/` path is empty. Upload and extract the initialized `data/` directory on Wispbyte. Keep an existing production database in place when updating the bot.
+
+   ```sh
+   node --input-type=module -e "import { connect } from './src/database.js'; const db = await connect({ dataDir: './data' }); await db.end()"
+   ```
+
+4. In **Startup**, set the command to `npm ci --omit=dev && exec node --max-old-space-size=96 --env-file-if-exists=.env src/index.js`. Set the runtime variables below and start the bot. Uploading config.json through the file manager also works in place of `COW_CONFIG`.
 
    | Variable | Value |
    | --- | --- |
@@ -43,7 +49,7 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
    | `COW_DATA_DIR` | `./data` |
    | `COW_CONFIG` | Contents of the filled-in JSON config, when using a runtime variable |
 
-4. Confirm the console says **The Cow is ready** in the correct Discord server. Keep `data/` on the persistent server disk. To back up the directory, stop the bot, archive and download `data/`, and start the bot again. Keep the backup private because it contains server records.
+5. Confirm the console says **The Cow is ready** in the correct Discord server. Keep `data/` on the persistent server disk. To back up the directory, stop the bot, archive and download `data/`, and start the bot again. Keep the backup private because it contains server records.
 
 [Wispbyte setup](https://wispbyte.com/kb/getting-started) · [Wispbyte startup settings](https://wispbyte.com/kb/startup-settings)
 

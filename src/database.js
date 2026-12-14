@@ -11,7 +11,9 @@ export async function connect({ databaseUrl, dataDir }) {
 
 export async function openEmbeddedDatabase(directory = 'memory://') {
   const { PGlite } = await import('@electric-sql/pglite');
-  const db = await PGlite.create(directory);
+  const db = await PGlite.create(directory, {
+    startParams: [...PGlite.defaultStartParams, '-c', 'shared_buffers=16MB', '-c', 'work_mem=2MB'],
+  });
   return {
     ...embeddedQueries(db),
     transaction: (work) => db.transaction((tx) => work(embeddedQueries(tx))),
