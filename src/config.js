@@ -40,6 +40,8 @@ export function loadConfig(env = process.env) {
     applicationCategoryId: raw.applicationCategoryId || null,
     applicationDeveloperRoleId: raw.applicationDeveloperRoleId || null,
     applicationNoticeRecipientId: raw.applicationNoticeRecipientId || null,
+    buildOrderMemberRoleId: raw.buildOrderMemberRoleId || null,
+    buildOrderPaymentApproverId: raw.buildOrderPaymentApproverId || null,
     tradeCategoryId: raw.tradeCategoryId || null,
     payoutChannelId: raw.payoutChannelId || null,
     tradeStaffRoleIds: raw.tradeStaffRoleIds ?? [],
@@ -65,7 +67,8 @@ export function loadConfig(env = process.env) {
   for (const [label, value] of [['guildId', config.guildId], ['giveawayCategoryId', config.giveawayCategoryId], ...roles]) {
     verify(isId(value), `Set a valid Discord ID for ${label}.`);
   }
-  for (const key of ['payoutRecipientId', 'applicationCategoryId', 'applicationNoticeRecipientId', 'tradeCategoryId', 'payoutChannelId']) {
+  for (const key of ['payoutRecipientId', 'applicationCategoryId', 'applicationNoticeRecipientId', 'buildOrderMemberRoleId',
+    'buildOrderPaymentApproverId', 'tradeCategoryId', 'payoutChannelId']) {
     verify(!config[key] || isId(config[key]), 'Set a valid Discord ID for ' + key + ' or leave it empty.');
   }
   verify(!config.tradeStaffRoleIds.includes(config.guildId), 'Use a staff role for trade tickets.');
@@ -103,6 +106,10 @@ export async function verifyGuild(guild, config, categoryType) {
   }
   const manager = roles.get(config.managerRoleId);
   verify(manager && manager.id !== guild.id && !manager.managed, 'Configure a regular Manager role.');
+  if (config.buildOrderMemberRoleId) {
+    const memberRole = roles.get(config.buildOrderMemberRoleId);
+    verify(memberRole && memberRole.id !== guild.id && !memberRole.managed, 'Use an existing Member role for build orders.');
+  }
   if (config.applicationDeveloperRoleId) {
     const developer = roles.get(config.applicationDeveloperRoleId);
     verify(developer && developer.id !== guild.id && !developer.managed,

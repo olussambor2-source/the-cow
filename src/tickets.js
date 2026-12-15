@@ -4,7 +4,9 @@ import { ChannelType, PermissionFlagsBits } from 'discord.js';
 const read = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
 const post = [...read, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles];
 
-export async function findOrCreateTicket(ctx, { id, ticketId, categoryId, name, topic, userId, staffRoles, closed }) {
+export async function findOrCreateTicket(ctx, {
+  id, ticketId, categoryId, name, topic, userId, staffRoles, closed, allowReactions = false,
+}) {
   const { guild, client } = ctx;
   if (ticketId) {
     const existing = await guild.channels.fetch(ticketId, { force: true }).catch((error) => {
@@ -20,12 +22,19 @@ export async function findOrCreateTicket(ctx, { id, ticketId, categoryId, name, 
   const parent = await guild.channels.fetch(categoryId);
   const botPermissions = parent.permissionsFor(me);
   const memberPermissions = [...post];
+  const botPermissionsToGrant = [...post];
   if (botPermissions?.has(PermissionFlagsBits.UseApplicationCommands)) {
     memberPermissions.push(PermissionFlagsBits.UseApplicationCommands);
   }
+  if (allowReactions && botPermissions?.has(PermissionFlagsBits.AddReactions)) {
+    memberPermissions.push(PermissionFlagsBits.AddReactions);
+  }
+  if (allowReactions && botPermissions?.has(PermissionFlagsBits.EmbedLinks)) {
+    botPermissionsToGrant.push(PermissionFlagsBits.EmbedLinks);
+  }
   const permissionOverwrites = [
     { id: guild.id, type: 0, deny: [PermissionFlagsBits.ViewChannel] },
-    { id: client.user.id, type: 1, allow: post },
+    { id: client.user.id, type: 1, allow: botPermissionsToGrant },
     { id: userId, type: 1, allow: memberPermissions },
     ...staffRoles.map((roleId) => ({ id: roleId, type: 0, allow: memberPermissions })),
   ];
@@ -37,7 +46,7 @@ export async function findOrCreateTicket(ctx, { id, ticketId, categoryId, name, 
     topic, permissionOverwrites, reason: 'The Cow private ticket' });
 }
 
-export async function showTicketMessage(ticket, id, messageId, payload) {
+export async function showTicketMessage(ticket, id, messageId, payload, firstMentions) {
   const safe = { ...payload, allowedMentions: { parse: [] } };
   if (messageId) {
     try {
@@ -47,7 +56,8 @@ export async function showTicketMessage(ticket, id, messageId, payload) {
     }
   }
   const nonce = createHash('sha256').update('cow-ticket-' + id).digest('hex').slice(0, 24);
-  return ticket.send({ ...safe, nonce, enforceNonce: true });
+  return ticket.send({ ...safe, allowedMentions: messageId ? safe.allowedMentions : (firstMentions ?? safe.allowedMentions),
+    nonce, enforceNonce: true });
 }
 
 export async function deleteTicket(ticket, topic) {

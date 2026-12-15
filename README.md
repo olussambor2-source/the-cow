@@ -73,11 +73,13 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
 
 ## Build orders and payouts
 
+1. Members click **Order** in `#order` and enter an in-game budget and a description. The Cow opens a ticket where the buyer can attach a schematic and discuss the price.
+2. The Cow mentions the builder roles in the ticket. One builder clicks **Claim Build**. Other builders can read, react, and discuss the order. The ticket explains that the assigned builder decides who may help or take over.
+3. The buyer clicks **Submit Payment**, enters the amount paid to Aiden, and uploads a screenshot. Only Aiden, the actual server Owner, can confirm receipt or ask for another screenshot. The confirmed amount unlocks **Log Order** for the assigned builder.
+4. The builder enters the confirmed amount to log the order. The Cow creates an unpaid payout at the builder’s current rank. The Owner can close and delete the channel. The order and payout history are kept.
+
 | Command | Use |
 | --- | --- |
-| `/order quote` | Book a build with the quote and optional estimated expenses. Save the quote ID. |
-| `/logorder` | Enter what the buyer paid, plus an optional quote ID and actual expenses. The bot records your cut and progress. |
-| `/order cancel` | Cancel an open quote you own. Owner and Manager can cancel any open quote. |
 | `/view payout` | View open quote estimates, actual profit and loss, payouts, and orders. Owner and Manager can filter by builder or payment status. |
 | `/payout setup [channel]` | Owner or Manager selects a text channel or creates the dedicated payout channel. |
 | `/payout mine [status] [page]` | Workers see their own pending and completed payouts, total earnings received, and history in a private response. |
@@ -86,7 +88,7 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
 | `/payout edit id [amount] [description]` | Owner or Manager edits an unpaid payout. Build order payouts accept an amount adjustment and retain the original rate and calculated cut. |
 | `/payout record order-id` | Owner or Manager marks either a build order payout or a manual payout paid after sending the money. |
 
-Amounts support whole units and suffixes such as `100M` and `2.5B`. The Cow rounds the builder's cut down to the nearest whole unit. It treats blank expenses as zero. Expected net uses the quote, estimated expenses, and the builder’s rate when quoted. Actual profit or loss uses the buyer’s payment, actual expenses, and the rate at completion. Paid status tracks whether the worker received their payout. Aiden receives one daily DM while payouts are outstanding. Keep DMs from the server enabled on that account. The dedicated channel uses normal Discord visibility, and each response is visible only to the person who ran the command. Paid entries are locked. The audit table records additions, changes, and payment confirmations. The build finance report remains scoped to build orders.
+Amounts support whole units and suffixes such as `100M` and `2.5B`. The Cow rounds the builder's cut down to the nearest whole unit. Profit is buyer payment minus builder payout. Paid status tracks whether the worker received their payout. Aiden receives one daily DM while payouts are outstanding. Keep DMs from the server enabled on that account. The dedicated channel uses normal Discord visibility, and each response is visible only to the person who ran the command. Paid entries are locked. The audit table records additions, changes, and payment confirmations.
 
 | Builder rank | Rate | Automatic promotion for a new Test Builder |
 | --- | ---: | --- |
@@ -144,6 +146,8 @@ Add these keys to `config.json` or `COW_CONFIG` as needed.
 | `applicationCategoryId` | Category for application tickets. Defaults to the giveaway category. |
 | `applicationDeveloperRoleId` | Optional Developer role ID. Grants full application review access, including private interviews and applications from any staff rank. |
 | `applicationNoticeRecipientId` | Optional user ID of an authorized reviewer who receives a private DM for each new submission. The alert links to staff review. |
+| `buildOrderMemberRoleId` | Enables the Order panel for the specified Member role. The Cow creates the intake channel and a separate build ticket category. Builder role pings follow Discord’s mention permissions. |
+| `buildOrderPaymentApproverId` | Optional user ID that pins build payment confirmation to Aiden’s account. Defaults to the actual server Owner. |
 | `tradeCategoryId` | Category for trade tickets. Defaults to the giveaway category. |
 | `tradeStaffRoleIds` | Extra roles allowed in trade tickets. Manager and Owner already have access. |
 | `payoutChannelId` | Optional existing payout text channel. `/payout setup` stores the current choice in the database. |
@@ -153,7 +157,7 @@ Closed ticket channels and their Discord conversations are deleted. Give The Cow
 
 ## Upgrading an existing deployment
 
-Stop the bot briefly and back up the existing database before updating files. Keep the token, configuration, and current database directory. On startup, migration `001-workflows.sql` adds application tickets, manual payouts, product prices, and trade tickets. Migration `002-recruitment.sql` adds resumable DM drafts, the review panel IDs, rejection DM status, and giveaway proof acknowledgement. Migration `003-application-notices.sql` queues DM alerts for new submissions. Migrations run in one transaction and record their versions. Existing staff, payout, build, application, and giveaway records are retained.
+Stop the bot briefly and back up the existing database before updating files. Keep the token, configuration, and current database directory. On startup, migration `001-workflows.sql` adds application tickets, manual payouts, product prices, and trade tickets. Migration `002-recruitment.sql` adds resumable DM drafts, the review panel IDs, rejection DM status, and giveaway proof acknowledgement. Migration `003-application-notices.sql` queues DM alerts for new submissions. Migration `004-build-requests.sql` adds the Order panel, claim and payment review state, and their links to the payout ledger. Migrations run in one transaction and record their versions.
 
 The PostgreSQL client pool is limited to three connections with 2 MiB query work memory. Embedded PostgreSQL uses one connection and 16 MiB shared buffers. Worker history is paginated, reminder queries return up to 15 balances, and recovery jobs read bounded batches. Discord message and member caches are capped. The text advertisement requires no renderer or image buffers.
 

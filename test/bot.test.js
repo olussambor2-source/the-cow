@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelType, Collection, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { apply, readApplication, reviewApplication, runApplicationTickets, saveApplication } from '../src/applications.js';
+import { buildRequestInteraction, logBuildRequest, setupBuildRequests, showBuildModal } from '../src/build-requests.js';
 import { commands } from '../src/commands.js';
 import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js';
 import { acknowledgeGiveawayProof, advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
@@ -80,8 +81,9 @@ test('the hosted database preserves records and unpaid balances after a restart'
 
 test('slash commands serialize and register the specified command paths', () => {
   const byName = new Map(commands().map((command) => [command.name, command]));
-  assert.equal(byName.size, 10);
-  assert(byName.has('logorder'));
+  assert.equal(byName.size, 8);
+  assert(!byName.has('logorder'));
+  assert(!byName.has('order'));
   assert(byName.get('view').options.some(({ name }) => name === 'payout'));
   assert(byName.get('giveaway').options.some(({ name }) => name === 'proof'));
 });
@@ -136,11 +138,12 @@ test('quotes and actual P&L are separate, and payout recording is idempotent', a
   for (const id of ['one', 'two']) {
     await bookOrder(ctx, { id, title: 'Build', quote: 100n, expenses: 10n });
   }
-  assert.equal(BigInt((await payoutTotals(db)).expected), 30n);
+  assert.equal(BigInt((await payoutTotals(db)).expected), 50n);
   await logOrder(ctx, { requestId: 'completed', quoteId: 'one', paid: 100n, expenses: 30n });
   const result = await payoutTotals(db);
-  assert.equal(BigInt(result.expected), 15n);
-  assert.equal(BigInt(result.loss), 5n);
+  assert.equal(BigInt(result.expected), 25n);
+  assert.equal(BigInt(result.profit), 25n);
+  assert.equal(BigInt(result.loss), 0n);
   assert.equal(BigInt(result.unpaid), 75n);
   await assert.rejects(logOrder(ctx, { requestId: 'another', quoteId: 'one', paid: 100n, expenses: 30n }),
     /open quote ID/);
@@ -255,6 +258,7 @@ function ticketsContext(db, applicant = fakeMember(WINNER, [])) {
   const botPermissions = new PermissionsBitField([
     PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
     PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.AddReactions, PermissionFlagsBits.EmbedLinks,
   ]);
   const messages = [];
   const deleted = [];
@@ -277,7 +281,7 @@ function ticketsContext(db, applicant = fakeMember(WINNER, [])) {
         created.push(options);
         const id = 'ticket-' + created.length;
         const ticket = {
-          id, type: ChannelType.GuildText, parentId: options.parent, topic: options.topic,
+          id, name: options.name, type: options.type ?? ChannelType.GuildText, parentId: options.parent, topic: options.topic,
           delete: async () => { deleted.push(id); cache.delete(id); },
           permissionsFor: () => botPermissions,
           send: async (payload) => {
@@ -322,7 +326,7 @@ test('migration upgrades old applications and balances in place, and can run twi
   assert.equal(old.experience, 'Original');
   assert.equal(old.ticket_version, 0);
   assert.equal(BigInt((await workerLedger(db, BUILDER)).totals.pending), 75n);
-  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM cow_schema_migrations')).count), 3);
+  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM cow_schema_migrations')).count), 4);
 });
 
 test('applications show all answers privately and concurrent duplicate or review actions cannot win twice', async (t) => {
@@ -686,6 +690,74 @@ test('guided Helper application handles blocked DMs, resumes, opens an interview
   assert.equal(dms[0].id, WINNER);
   assert.match(dms[0].payload.content, /Helper.*rejected/);
   assert.match((await recruitmentButton(staff, click('deny', nextId))).content, /No more staff apps/);
+});
+
+test('build ticket claims are exclusive, only the Owner confirms payment, and verified orders pay once', async (t) => {
+  const db = await database(t);
+  const buyer = fakeMember(WINNER, ['member']);
+  const { ctx, roleStaff, created, messages, deleted } = ticketsContext(db, buyer);
+  ctx.config.buildOrderMemberRoleId = 'member';
+  const builder = { ...ctx, actor: fakeMember(BUILDER, [TRACK.test]) };
+  const other = { ...ctx, actor: fakeMember(HOST, [TRACK.builder, 'manager']) };
+  const owner = { ...ctx, actor: roleStaff };
+  const panel = await setupBuildRequests(ctx);
+  assert.equal(await setupBuildRequests(ctx), panel);
+  assert.equal(created[1].name, 'order');
+  let modal;
+  const id = '100000000000000170';
+  const open = { customId: 'build:open', showModal: async (value) => { modal = value.toJSON(); } };
+  await showBuildModal(open);
+  assert.equal(modal.title, 'Order a Build');
+  await showBuildModal({ ...open, customId: 'build:payment:' + id });
+  assert.equal(modal.components[1].component.type, 19);
+
+  const submit = (action, channelId, fields, requestId = id) => ({
+    id: requestId, customId: 'build:' + action, isModalSubmit: () => true, channelId,
+    channel: ctx.guild.channels.cache.get(channelId), fields,
+  });
+  const input = { getTextInputValue: (key) => ({ budget: '100m', description: 'Build a tower' })[key] };
+  await buildRequestInteraction(ctx, submit('request', panel, input));
+  const ticket = await one(db, 'SELECT * FROM build_requests WHERE id = $1', [id]);
+  const press = (action, proofId, messageId) => ({
+    customId: ['build', action, id, proofId].filter(Boolean).join(':'), isModalSubmit: () => false,
+    channelId: ticket.channel_id, channel: ctx.guild.channels.cache.get(ticket.channel_id),
+    message: { id: messageId, edit: async () => {} },
+  });
+  assert.deepEqual(messages.at(-1).allowedMentions.roles, Object.values(TRACK));
+  assert.deepEqual(created[2].permissionOverwrites.map(({ id }) => id), [GUILD, 'bot', WINNER, ...Object.values(TRACK), 'manager']);
+  const claims = await Promise.allSettled([buildRequestInteraction(builder, press('claim')), buildRequestInteraction(other, press('claim'))]);
+  assert.equal(claims.filter(({ status }) => status === 'fulfilled').length, 1);
+  const claimed = await one(db, 'SELECT builder_id FROM build_requests WHERE id = $1', [id]);
+  const assigned = claimed.builder_id === BUILDER ? builder : other;
+  const unassigned = claimed.builder_id === BUILDER ? other : builder;
+  await assert.rejects(logBuildRequest(assigned, id, ticket.channel_id, 100000000n), /Aiden must confirm/);
+  await assert.rejects(logBuildRequest(unassigned, id, ticket.channel_id, 100000000n), /builder who claimed/);
+
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([1, 2, 3])));
+  const proofFields = {
+    getTextInputValue: () => '100m',
+    getUploadedFiles: () => new Collection([['proof', {
+      contentType: 'image/png', name: 'receipt.png', size: 3, url: 'https://cdn.discordapp.com/attachments/receipt.png',
+    }]]),
+  };
+  const proofId = '100000000000000171';
+  const secondId = '100000000000000172';
+  await buildRequestInteraction(ctx, submit('payment:' + id, ticket.channel_id, proofFields, proofId));
+  const payment = await one(db, 'SELECT payment_message_id FROM build_requests WHERE id = $1', [id]);
+  await assert.rejects(buildRequestInteraction(other, press('yes', proofId, payment.payment_message_id)), /Only Aiden/);
+  assert.match(await buildRequestInteraction(owner, press('no', proofId, payment.payment_message_id)), /new payment screenshot/);
+  await assert.rejects(logBuildRequest(assigned, id, ticket.channel_id, 100000000n), /Aiden must confirm/);
+  await buildRequestInteraction(ctx, submit('payment:' + id, ticket.channel_id, proofFields, secondId));
+  await assert.rejects(buildRequestInteraction(owner, press('yes', proofId, payment.payment_message_id)), /no longer active/);
+  await buildRequestInteraction(owner, press('yes', secondId, payment.payment_message_id));
+  await assert.rejects(logBuildRequest(assigned, id, ticket.channel_id, 90000000n), /amount Aiden confirmed/);
+  const signed = await logBuildRequest(assigned, id, ticket.channel_id, 100000000n);
+  assert.equal(BigInt(signed.order.builder_payout), assigned === builder ? 75000000n : 85000000n);
+  assert.equal(signed.order.paid_at, null);
+  await assert.rejects(logBuildRequest(assigned, id, ticket.channel_id, 100000000n), /already logged/);
+  await buildRequestInteraction(owner, press('delete'));
+  assert.deepEqual(deleted, [ticket.channel_id]);
+  assert.equal(Number((await payoutTotals(db)).completed), 1);
 });
 
 test('giveaway proof posted in a ticket is preserved until the winner confirms receipt', async (t) => {

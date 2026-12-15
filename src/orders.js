@@ -1,6 +1,6 @@
 import { audit, one, transaction } from './database.js';
-import { BUILDERS, LEVEL, amount, completeBuild, cut, ensure, isId, levelOf, money } from './rules.js';
-import { lockStaff, requireCurrentRole, requireLeadership, syncStaffRole } from './staff.js';
+import { BUILDERS, completeBuild, cut, ensure, money } from './rules.js';
+import { lockStaff, requireCurrentRole, requireLeadership } from './staff.js';
 
 export async function bookOrder(ctx, { id, title, quote, expenses }) {
   const { db, actor, config } = ctx;
@@ -18,53 +18,53 @@ export async function bookOrder(ctx, { id, title, quote, expenses }) {
 }
 
 export async function logOrder(ctx, { requestId, quoteId, title, paid, expenses }) {
-  const { db, actor, config } = ctx;
-  return transaction(db, async (tx) => {
-    const staff = await lockStaff(tx, actor, config, 'builder');
-    const previous = await one(tx, 'SELECT * FROM build_orders WHERE log_interaction_id = $1', [requestId]);
-    if (previous) return { order: previous, newRank: null };
-    requireCurrentRole(staff, actor, config, 'builder');
-    const progress = completeBuild(staff.rank, staff.builds_in_rank);
-    const payout = cut(paid, progress.payoutRate);
-    const details = [paid.toString(), expenses.toString(), progress.payoutRate, payout.toString(), requestId];
-    let order;
-    if (quoteId) {
-      order = await one(tx, `UPDATE build_orders SET state = 'complete', revenue = $1, expenses = $2, rate = $3,
-        builder_payout = $4, log_interaction_id = $5, completed_at = now()
-        WHERE id = $6 AND builder_id = $7 AND state = 'booked' RETURNING *`, [...details, quoteId, actor.id]);
-      ensure(order, 'Use an open quote ID that belongs to you.');
-    } else {
-      order = await one(tx, `INSERT INTO build_orders
-        (revenue, expenses, rate, builder_payout, log_interaction_id, id, builder_id, title, state, completed_at)
-        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, 'complete', now()) RETURNING *`, [...details, actor.id, title]);
-    }
+  return transaction(ctx.db, (tx) => logOrderInTransaction(tx, ctx, { requestId, quoteId, title, paid, expenses }));
+}
 
-    const promoted = staff.rank !== progress.rank;
-    await tx.query(`UPDATE staff_members SET rank = $1, builds_in_rank = $2,
-      rank_since = CASE WHEN $3 THEN now() ELSE rank_since END,
-      role_synced = role_synced AND NOT $3,
-      next_sync_at = CASE WHEN $3 THEN now() ELSE next_sync_at END
-      WHERE user_id = $4 AND track = 'builder'`, [progress.rank, progress.count, promoted, actor.id]);
-    await audit(tx, actor.id, 'order_logged', order.id, { builderRate: progress.payoutRate });
-    if (promoted) {
-      await audit(tx, actor.id, 'builder_auto_promoted', actor.id, { from: staff.rank, to: progress.rank });
-    }
-    return { order, newRank: promoted ? BUILDERS[progress.rank].name : null };
-  });
+export async function logOrderInTransaction(tx, { actor, config }, { requestId, quoteId, title, paid, expenses = 0n }) {
+  const staff = await lockStaff(tx, actor, config, 'builder');
+  const previous = await one(tx, 'SELECT * FROM build_orders WHERE log_interaction_id = $1', [requestId]);
+  if (previous) return { order: previous, newRank: null };
+  requireCurrentRole(staff, actor, config, 'builder');
+  const progress = completeBuild(staff.rank, staff.builds_in_rank);
+  const payout = cut(paid, progress.payoutRate);
+  const details = [paid.toString(), expenses.toString(), progress.payoutRate, payout.toString(), requestId];
+  let order;
+  if (quoteId) {
+    order = await one(tx, `UPDATE build_orders SET state = 'complete', revenue = $1, expenses = $2, rate = $3,
+      builder_payout = $4, log_interaction_id = $5, completed_at = now()
+      WHERE id = $6 AND builder_id = $7 AND state = 'booked' RETURNING *`, [...details, quoteId, actor.id]);
+    ensure(order, 'Use an open quote ID that belongs to you.');
+  } else {
+    order = await one(tx, `INSERT INTO build_orders
+      (revenue, expenses, rate, builder_payout, log_interaction_id, id, builder_id, title, state, completed_at)
+      VALUES ($1, $2, $3, $4, $5, $5, $6, $7, 'complete', now()) RETURNING *`, [...details, actor.id, title]);
+  }
+
+  const promoted = staff.rank !== progress.rank;
+  await tx.query(`UPDATE staff_members SET rank = $1, builds_in_rank = $2,
+    rank_since = CASE WHEN $3 THEN now() ELSE rank_since END,
+    role_synced = role_synced AND NOT $3,
+    next_sync_at = CASE WHEN $3 THEN now() ELSE next_sync_at END
+    WHERE user_id = $4 AND track = 'builder'`, [progress.rank, progress.count, promoted, actor.id]);
+  await audit(tx, actor.id, 'order_logged', order.id, { builderRate: progress.payoutRate });
+  if (promoted) {
+    await audit(tx, actor.id, 'builder_auto_promoted', actor.id, { from: staff.rank, to: progress.rank });
+  }
+  return { order, newRank: promoted ? BUILDERS[progress.rank].name : null };
 }
 
 export async function payoutTotals(db, builderId = null) {
   return one(db, `SELECT
     COUNT(*) FILTER (WHERE state = 'booked') AS open_quotes,
     COUNT(*) FILTER (WHERE state = 'complete') AS completed,
-    COALESCE(SUM(quote_amount::numeric - estimated_expenses - estimated_payout) FILTER (WHERE state = 'booked'), 0) AS expected,
+    COALESCE(SUM(quote_amount::numeric - estimated_payout) FILTER (WHERE state = 'booked'), 0) AS expected,
     COALESCE(SUM(revenue) FILTER (WHERE state = 'complete'), 0) AS revenue,
-    COALESCE(SUM(expenses) FILTER (WHERE state = 'complete'), 0) AS expenses,
     COALESCE(SUM(COALESCE(payout_override, builder_payout)) FILTER (WHERE state = 'complete'), 0) AS payouts,
     COALESCE(SUM(COALESCE(payout_override, builder_payout)) FILTER (WHERE state = 'complete' AND paid_at IS NOT NULL), 0) AS paid,
     COALESCE(SUM(COALESCE(payout_override, builder_payout)) FILTER (WHERE state = 'complete' AND paid_at IS NULL), 0) AS unpaid,
-    COALESCE(SUM(GREATEST(revenue::numeric - expenses - COALESCE(payout_override, builder_payout), 0)) FILTER (WHERE state = 'complete'), 0) AS profit,
-    COALESCE(SUM(GREATEST(expenses::numeric + COALESCE(payout_override, builder_payout) - revenue, 0)) FILTER (WHERE state = 'complete'), 0) AS loss
+    COALESCE(SUM(GREATEST(revenue::numeric - COALESCE(payout_override, builder_payout), 0)) FILTER (WHERE state = 'complete'), 0) AS profit,
+    COALESCE(SUM(GREATEST(COALESCE(payout_override, builder_payout)::numeric - revenue, 0)) FILTER (WHERE state = 'complete'), 0) AS loss
     FROM build_orders WHERE ($1::text IS NULL OR builder_id = $1)`, [builderId]);
 }
 
@@ -82,45 +82,6 @@ export async function markPaid(db, id, actorId) {
   });
 }
 
-export async function orderCommand(ctx, interaction) {
-  const { options } = interaction;
-  if (options.getSubcommand() === 'cancel') {
-    const id = options.getString('id', true).trim();
-    ensure(isId(id), 'Enter a valid order ID.');
-    await transaction(ctx.db, async (tx) => {
-      const leadership = levelOf(ctx.actor, ctx.guild, ctx.config) >= LEVEL.manager;
-      const result = await tx.query(`UPDATE build_orders SET state = 'cancelled'
-        WHERE id = $1 AND state = 'booked' AND (builder_id = $2 OR $3)`, [id, ctx.actor.id, leadership]);
-      ensure(result.rowCount, 'Open quote not found.');
-      await audit(tx, ctx.actor.id, 'quote_cancelled', id);
-    });
-    return `Cancelled quote \`${id}\`.`;
-  }
-  const title = options.getString('build', true).trim();
-  ensure(title, 'Enter a name for the build.');
-  const order = await bookOrder(ctx, {
-    id: interaction.id,
-    title,
-    quote: amount(options.getString('quote', true), 'Quote', { positive: true }),
-    expenses: amount(options.getString('estimated-expenses') ?? '0', 'Estimated expenses'),
-  });
-  const expected = BigInt(order.quote_amount) - BigInt(order.estimated_expenses) - BigInt(order.estimated_payout);
-  return `Booked quote \`${order.id}\`. Expected net: **${money(expected)}**. Use its ID in /logorder when the buyer pays.`;
-}
-
-export async function logOrderCommand(ctx, interaction) {
-  const { options } = interaction;
-  const quoteId = options.getString('quote-id')?.trim() ?? null;
-  ensure(!quoteId || isId(quoteId), 'Enter a valid quote ID.');
-  const title = options.getString('build')?.trim() || 'Build order';
-  const paid = amount(options.getString('paid', true), 'Buyer payment', { positive: true });
-  const expenses = amount(options.getString('expenses') ?? '0', 'Actual expenses');
-  const { order, newRank } = await logOrder(ctx, { requestId: interaction.id, quoteId, title, paid, expenses });
-  const synced = newRank ? await syncStaffRole(ctx, ctx.actor.id, 'builder') : true;
-  const promotion = newRank ? `\nPromoted to **${newRank}**.${synced ? '' : ' Discord role assignment is queued.'}` : '';
-  return `Logged order \`${order.id}\`. Your payout is **${money(order.builder_payout)}** at **${order.rate}%**.${promotion}`;
-}
-
 export async function viewPayoutCommand(ctx, interaction) {
   requireLeadership(ctx.actor, ctx.guild, ctx.config);
   const builderId = interaction.options.getUser('builder')?.id ?? null;
@@ -136,7 +97,7 @@ export async function viewPayoutCommand(ctx, interaction) {
   const result = [
     `**Payout ledger** · ${builderId ? `<@${builderId}>` : 'All builders'}`,
     `Completed builds: ${totals.completed} · Open quotes: ${totals.open_quotes}`,
-    `Revenue: **${money(totals.revenue)}** · Expenses: **${money(totals.expenses)}**`,
+    `Revenue: **${money(totals.revenue)}**`,
     `Builder payouts: **${money(totals.payouts)}** · Paid: **${money(totals.paid)}** · Unpaid: **${money(totals.unpaid)}**`,
     `Profit: **${money(totals.profit)}** · Loss: **${money(totals.loss)}** · Actual net: **${money(BigInt(totals.profit) - BigInt(totals.loss))}**`,
     `Expected net from open quotes: **${money(totals.expected)}**`,

@@ -64,18 +64,6 @@ const roots = [
     .addSubcommand((sub) => sub.setName('unblacklist').setDescription('Reverse a permanent server ban')
       .addStringOption((option) => string(option, 'user-id', 'Discord ID of the banned user', true, 20))
       .addStringOption(reason)),
-  new SlashCommandBuilder().setName('order').setDescription('Manage build quotes')
-    .addSubcommand((sub) => sub.setName('quote').setDescription('Save a build quote and its estimated expenses')
-      .addStringOption((option) => string(option, 'build', 'Name of the build'))
-      .addStringOption((option) => string(option, 'quote', 'Quoted buyer payment, e.g. 100M', true, 40))
-      .addStringOption((option) => string(option, 'estimated-expenses', 'Estimated expenses, e.g. 2M', false, 40)))
-    .addSubcommand((sub) => sub.setName('cancel').setDescription('Cancel an open build quote')
-      .addStringOption((option) => id(option, 'Quote ID'))),
-  new SlashCommandBuilder().setName('logorder').setDescription('Record a completed build and calculate the builder’s payout')
-    .addStringOption((option) => string(option, 'paid', 'Amount the buyer paid, e.g. 100M', true, 40))
-    .addStringOption((option) => string(option, 'quote-id', 'Link a quote to this order if you have one', false, 20))
-    .addStringOption((option) => string(option, 'build', 'Name of the build if logging without a quote', false))
-    .addStringOption((option) => string(option, 'expenses', 'Actual expenses, e.g. 2M', false, 40)),
   new SlashCommandBuilder().setName('view').setDescription('View build finances')
     .addSubcommand((sub) => sub.setName('payout').setDescription('Show payout balances and profit or loss')
       .addUserOption(builder)

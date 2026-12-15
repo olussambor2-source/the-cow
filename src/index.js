@@ -1,11 +1,12 @@
 import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags, Options, Partials } from 'discord.js';
 import { apply, applicationButton, applicationStaffCommand, isApplicationStaffCommand, runApplicationTickets } from './applications.js';
+import { buildRequestInteraction, runBuildRequests, setupBuildRequests, showBuildModal } from './build-requests.js';
 import { commands } from './commands.js';
 import { loadConfig, verifyGuild } from './config.js';
 import { connect, migrate } from './database.js';
 import { acknowledgeGiveawayProof, enterGiveaway, giveawayCommand, runGiveaways } from './giveaways.js';
 import { modCommand } from './moderation.js';
-import { logOrderCommand, orderCommand, runBuilderNotices, viewPayoutCommand } from './orders.js';
+import { runBuilderNotices, viewPayoutCommand } from './orders.js';
 import { payoutCommand } from './payouts.js';
 import { priceAdCommand, runPriceAds, setPrice } from './products.js';
 import { applicationReply, recruitmentButton, recruitmentStaffCommand, setupApplicationReview, welcomePanel } from './recruitment.js';
@@ -21,15 +22,14 @@ const handlers = {
     return isApplicationStaffCommand(sub) ? applicationStaffCommand(ctx, interaction) : staff(ctx, interaction);
   },
   mod: modCommand,
-  order: orderCommand,
-  logorder: logOrderCommand,
   view: viewPayoutCommand,
   payout: payoutCommand,
   giveaway: giveawayCommand,
   setprice: setPrice,
   pricead: priceAdCommand,
 };
-const buttons = { app: applicationButton, trade: tradeButton, recruit: recruitmentButton, gwproof: acknowledgeGiveawayProof };
+const buttons = { app: applicationButton, trade: tradeButton, recruit: recruitmentButton,
+  gwproof: acknowledgeGiveawayProof, build: buildRequestInteraction };
 const allowedMentions = { parse: [] };
 
 async function main() {
@@ -79,10 +79,12 @@ async function main() {
       if (closing || interaction.guildId !== config.guildId) return;
       const isEntry = interaction.isButton() && interaction.customId.startsWith('gw:');
       const button = interaction.isButton() ? interaction.customId.split(':', 1)[0] : null;
-      const buttonHandler = Object.hasOwn(buttons, button) ? buttons[button] : null;
+      const buildModal = interaction.isModalSubmit() && interaction.customId.startsWith('build:');
+      const buttonHandler = buildModal ? buildRequestInteraction : (Object.hasOwn(buttons, button) ? buttons[button] : null);
       if (!isEntry && !buttonHandler && (!interaction.isChatInputCommand() || !Object.hasOwn(handlers, interaction.commandName))) return;
       const updateReview = button === 'recruit' && /^recruit:(accept|deny|close|interview|next):/.test(interaction.customId);
       try {
+        if (button === 'build' && config.buildOrderMemberRoleId && await showBuildModal(interaction)) return;
         if (updateReview) await interaction.deferUpdate();
         else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         let content;
@@ -117,6 +119,11 @@ async function main() {
       console.warn('Staff review setup needs attention. Use /staff review-setup after checking channel permissions.',
         { code: error.code ?? error.name });
     }
+    try {
+      if (await setupBuildRequests(context)) console.log('Build order panel is ready.');
+    } catch (error) {
+      console.warn('Build order panel setup needs attention.', { code: error.code ?? error.name });
+    }
 
     function tick() {
       if (currentTick || closing || !client.isReady()) return;
@@ -127,6 +134,7 @@ async function main() {
         ['application tickets', runApplicationTickets(context)],
         ['trade tickets', runTradeTickets(context)],
         ['product advertisements', runPriceAds(context)],
+        ['build request tickets', runBuildRequests(context)],
       ];
       currentTick = Promise.allSettled(work.map(([, result]) => result)).then((results) => {
         results.forEach((result, index) => {

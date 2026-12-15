@@ -5,6 +5,8 @@
   "applicationCategoryId": "",
   "applicationDeveloperRoleId": "",
   "applicationNoticeRecipientId": "",
+  "buildOrderMemberRoleId": "",
+  "buildOrderPaymentApproverId": "",
   "tradeCategoryId": "",
   "payoutChannelId": "",
   "tradeStaffRoleIds": [],

@@ -254,7 +254,7 @@ export async function runGiveaways(ctx) {
   for (const { id } of rows) await advanceGiveaway(ctx, id);
 }
 
-async function downloadProof(attachment) {
+export async function downloadProof(attachment) {
   ensure(attachment.size > 0 && attachment.size <= MAX_PROOF, 'Upload a proof file up to 8 MiB.');
   const url = new URL(attachment.url);
   ensure(url.protocol === 'https:' && ['cdn.discordapp.com', 'media.discordapp.net'].includes(url.hostname),
