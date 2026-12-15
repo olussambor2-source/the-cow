@@ -1,4 +1,5 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, escapeMarkdown } from 'discord.js';
+import { createHash } from 'node:crypto';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, escapeMarkdown } from 'discord.js';
 import { audit, one, transaction } from './database.js';
 import { amount, ensure, isId, money } from './rules.js';
 
@@ -71,7 +72,7 @@ async function fetchAd(ctx, channelId, messageId) {
     throw error;
   });
   ensure(message.author.id === ctx.client.user.id && !message.webhookId,
-    'Discord only lets The Cow edit its own posts. Choose an existing message sent by The Cow.');
+    'Discord only lets The Cow edit its own posts. Use /pricead post to publish a new ad from The Cow.');
   return message;
 }
 
@@ -121,10 +122,60 @@ export async function setPrice(ctx, interaction) {
   };
   const row = await savePrices(ctx.db, item, { buy: read('buy'), sell: read('sell') }, ctx.actor.id);
   if (row.buy_price === null || row.sell_price === null) return 'Price saved. Set the other price to activate the advertisement.';
-  if (!row.message_id) return 'Prices saved. Use /pricead bind with the existing advertisement message.';
+  if (!row.message_id) return 'Prices saved. Use /pricead post to publish the first advertisement.';
   const displayed = await syncAdvertisement(ctx, item);
   return displayed ? 'Prices saved and the existing advertisement updated.'
     : 'Prices saved. The Cow will retry updating the existing advertisement.';
+}
+
+export async function priceAdCommand(ctx, interaction) {
+  if (interaction.options.getSubcommand() === 'post') return postAdvertisement(ctx, interaction);
+  return bindAdvertisement(ctx, interaction);
+}
+
+async function postAdvertisement(ctx, interaction) {
+  requirePriceAdmin(ctx);
+  const { options } = interaction;
+  const item = options.getString('item', true);
+  ensure(Object.hasOwn(ctx.config.products, item), 'Choose a configured product.');
+  ensure(!binding && !rendering, 'Another advertisement update is in progress. Try again shortly.');
+  binding = true;
+  try {
+    const row = await one(ctx.db, 'SELECT * FROM product_prices WHERE item_key = $1', [item]);
+    if (row?.message_id) {
+      return 'This product already has an advertisement. Use /setprice to edit it.\n' +
+        'https://discord.com/channels/' + ctx.guild.id + '/' + row.channel_id + '/' + row.message_id;
+    }
+    ensure(row && row.buy_price !== null && row.sell_price !== null,
+      'Use /setprice to set both prices before posting the advertisement.');
+    const channelId = options.getChannel('channel')?.id ?? interaction.channelId;
+    const channel = await ctx.guild.channels.fetch(channelId);
+    ensure(channel?.type === ChannelType.GuildText, 'Choose a server text channel for the advertisement.');
+    const payload = formattedAd(row, ctx.config.products[item]);
+    const nonce = createHash('sha256').update('cow-product-ad:' + ctx.guild.id + ':' + channelId + ':' + item)
+      .digest('hex').slice(0, 24);
+    // Recover a post Discord accepted if the previous attempt stopped before saving its ID.
+    const recent = await channel.messages.fetch({ limit: 25, cache: false });
+    const buttonPrefix = 'trade:buy:' + item + ':';
+    const existing = recent.find((message) => message.author.id === ctx.client.user.id && !message.webhookId &&
+      message.components.some((actionRow) => actionRow.components.some(({ customId }) => customId?.startsWith(buttonPrefix))));
+    const message = existing ? await existing.edit(payload) : await channel.send({ ...payload, nonce, enforceNonce: true });
+    await transaction(ctx.db, async (tx) => {
+      await tx.query(`UPDATE product_prices SET channel_id = $1, message_id = $2,
+        display_revision = $3, display_buy = $4, display_sell = $5
+        WHERE item_key = $6`, [channelId, message.id, row.revision, row.buy_price, row.sell_price, item]);
+      await audit(tx, ctx.actor.id, 'product_ad_posted', item, { channelId, messageId: message.id });
+    });
+    return 'Advertisement posted and linked.\n' +
+      'https://discord.com/channels/' + ctx.guild.id + '/' + channelId + '/' + message.id;
+  } catch (error) {
+    if (error.code === 50001 || error.code === 50013) {
+      ensure(false, 'The Cow needs View Channel, Read Message History and Send Messages in the advertisement channel.');
+    }
+    throw error;
+  } finally {
+    binding = false;
+  }
 }
 
 export async function bindAdvertisement(ctx, interaction) {

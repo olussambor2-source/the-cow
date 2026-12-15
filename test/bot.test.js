@@ -10,7 +10,7 @@ import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js'
 import { advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
 import { bookOrder, logOrder, markPaid, payoutTotals, runBuilderNotices } from '../src/orders.js';
 import { addPayout, editPayout, payoutCommand, recordPayout, workerLedger } from '../src/payouts.js';
-import { bindAdvertisement, priceText, savePrices, setPrice, syncAdvertisement } from '../src/products.js';
+import { bindAdvertisement, priceAdCommand, priceText, savePrices, setPrice, syncAdvertisement } from '../src/products.js';
 import { saveTrade, tradeButton } from '../src/trades.js';
 import { amount, cut, DAY, DEFAULT_PRODUCTS, LEVEL, promotionDate, timeoutLimit } from '../src/rules.js';
 import { requireLeadership, requireLowerStaff } from '../src/staff.js';
@@ -428,6 +428,52 @@ test('administrator price edits preserve the other price and replace the same me
   assert.match(updates.at(-1).content, /You pay 1\.2b/);
   assert.equal(priceText(500000n), '500k');
   assert.equal(priceText(1500001n), '1,500,001');
+});
+
+test('only administrators can post the first advertisement and later price changes edit it', async (t) => {
+  const db = await database(t);
+  const { ctx, roleStaff } = ticketsContext(db);
+  const admin = { ...ctx, actor: roleStaff };
+  assert(commands().find(({ name }) => name === 'pricead').options.some(({ name }) => name === 'post'));
+  const interaction = { channelId: TEST_CHANNEL, options: optionValues({ item: ITEM, command: 'post' }) };
+  await assert.rejects(priceAdCommand(ctx, interaction), /Only Discord administrators/);
+  await assert.rejects(priceAdCommand(admin, interaction), /set both prices/);
+  const price = (values) => ({ options: optionValues({ item: ITEM, ...values }) });
+  await setPrice(admin, price({ buy: '16m', sell: '18m' }));
+
+  const sent = [];
+  const edited = [];
+  let canSend = false;
+  const message = {
+    id: TEST_MESSAGE, author: { id: 'bot' }, attachments: new Collection(),
+    edit: async (payload) => edited.push(payload),
+  };
+  ctx.guild.channels.fetch = async (id) => {
+    assert.equal(id, TEST_CHANNEL);
+    return {
+      type: ChannelType.GuildText, isTextBased: () => true,
+      messages: { fetch: async (query) => query.message ? message : new Collection() },
+      send: async (payload) => {
+        if (!canSend) throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+        sent.push(payload);
+        return message;
+      },
+    };
+  };
+  await assert.rejects(priceAdCommand(admin, interaction), /Send Messages/);
+  canSend = true;
+  const first = priceAdCommand(admin, interaction);
+  await assert.rejects(priceAdCommand(admin, interaction), /in progress/);
+  assert.match(await first, /posted and linked/);
+  assert.match(await priceAdCommand(admin, interaction), /already has an advertisement/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].enforceNonce, true);
+  assert.match(sent[0].content, /You pay 18m/);
+  assert.equal((await one(db, 'SELECT message_id FROM product_prices')).message_id, TEST_MESSAGE);
+
+  assert.match(await setPrice(admin, price({ sell: '19m' })), /existing advertisement updated/);
+  assert.equal(sent.length, 1);
+  assert.match(edited[0].content, /You pay 19m/);
 });
 
 test('trade buttons open one private ticket with the advertised price and reject stale buttons', async (t) => {

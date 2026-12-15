@@ -7,7 +7,7 @@ import { enterGiveaway, giveawayCommand, runGiveaways } from './giveaways.js';
 import { modCommand } from './moderation.js';
 import { logOrderCommand, orderCommand, runBuilderNotices, viewPayoutCommand } from './orders.js';
 import { payoutCommand } from './payouts.js';
-import { bindAdvertisement, runPriceAds, setPrice } from './products.js';
+import { priceAdCommand, runPriceAds, setPrice } from './products.js';
 import { tradeButton, runTradeTickets } from './trades.js';
 import { UserError } from './rules.js';
 import { runRoleSync, staff } from './staff.js';
@@ -23,7 +23,7 @@ const handlers = {
   payout: payoutCommand,
   giveaway: giveawayCommand,
   setprice: setPrice,
-  pricead: bindAdvertisement,
+  pricead: priceAdCommand,
 };
 const buttons = { app: applicationButton, trade: tradeButton };
 const allowedMentions = { parse: [] };

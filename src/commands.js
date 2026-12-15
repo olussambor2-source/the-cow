@@ -123,8 +123,11 @@ export function commands(products = DEFAULT_PRODUCTS) {
     .addStringOption(product)
     .addStringOption((option) => price(option, 'buy'))
     .addStringOption((option) => price(option, 'sell'));
-  const pricead = new SlashCommandBuilder().setName('pricead').setDescription('Link an existing product advertisement')
+  const pricead = new SlashCommandBuilder().setName('pricead').setDescription('Post or link a product advertisement')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand((sub) => sub.setName('post').setDescription('Post and link the first advertisement for a product')
+      .addStringOption(product)
+      .addChannelOption(textChannel))
     .addSubcommand((sub) => sub.setName('bind').setDescription('Link an existing advertisement sent by The Cow')
       .addStringOption(product)
       .addStringOption((option) => string(option, 'message', 'Existing message link or message ID'))
