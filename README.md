@@ -75,8 +75,8 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
 
 1. Members click **Order** in `#order` and enter an in-game budget and a description. The Cow opens a ticket where the buyer can attach a schematic and discuss the price.
 2. The Cow mentions the builder roles in the ticket. One builder clicks **Claim Build**. Other builders can read, react, and discuss the order. The ticket explains that the assigned builder decides who may help or take over.
-3. The buyer clicks **Submit Payment**, enters the amount paid to Aiden, and uploads a screenshot. Only Aiden, the actual server Owner, can confirm receipt or ask for another screenshot. The confirmed amount unlocks **Log Order** for the assigned builder.
-4. The builder enters the confirmed amount to log the order. The Cow creates an unpaid payout at the builder’s current rank. The Owner can close and delete the channel. The order and payout history are kept.
+3. The buyer clicks **Submit Payment**, enters the amount paid to Aiden, and uploads a screenshot. Only Aiden’s configured account can confirm receipt or ask for another screenshot. The confirmed amount unlocks **Log Order** for the assigned builder.
+4. The builder enters the confirmed amount to log the order. The Cow creates an unpaid payout at the builder’s current rank. The Owner and the configured closing role can close and delete the channel. The order and payout history are kept.
 
 | Command | Use |
 | --- | --- |
@@ -148,6 +148,7 @@ Add these keys to `config.json` or `COW_CONFIG` as needed.
 | `applicationNoticeRecipientId` | Optional user ID of an authorized reviewer who receives a private DM for each new submission. The alert links to staff review. |
 | `buildOrderMemberRoleId` | Enables the Order panel for the specified Member role. The Cow creates the intake channel and a separate build ticket category. Builder role pings follow Discord’s mention permissions. |
 | `buildOrderPaymentApproverId` | Optional user ID that pins build payment confirmation to Aiden’s account. Defaults to the actual server Owner. |
+| `buildOrderCloserRoleId` | Optional role ID that can use Close Ticket and confirm channel deletion in build tickets it can access. |
 | `tradeCategoryId` | Category for trade tickets. Defaults to the giveaway category. |
 | `tradeStaffRoleIds` | Extra roles allowed in trade tickets. Manager and Owner already have access. |
 | `payoutChannelId` | Optional existing payout text channel. `/payout setup` stores the current choice in the database. |

@@ -42,6 +42,7 @@ export function loadConfig(env = process.env) {
     applicationNoticeRecipientId: raw.applicationNoticeRecipientId || null,
     buildOrderMemberRoleId: raw.buildOrderMemberRoleId || null,
     buildOrderPaymentApproverId: raw.buildOrderPaymentApproverId || null,
+    buildOrderCloserRoleId: raw.buildOrderCloserRoleId || null,
     tradeCategoryId: raw.tradeCategoryId || null,
     payoutChannelId: raw.payoutChannelId || null,
     tradeStaffRoleIds: raw.tradeStaffRoleIds ?? [],
@@ -68,7 +69,7 @@ export function loadConfig(env = process.env) {
     verify(isId(value), `Set a valid Discord ID for ${label}.`);
   }
   for (const key of ['payoutRecipientId', 'applicationCategoryId', 'applicationNoticeRecipientId', 'buildOrderMemberRoleId',
-    'buildOrderPaymentApproverId', 'tradeCategoryId', 'payoutChannelId']) {
+    'buildOrderPaymentApproverId', 'buildOrderCloserRoleId', 'tradeCategoryId', 'payoutChannelId']) {
     verify(!config[key] || isId(config[key]), 'Set a valid Discord ID for ' + key + ' or leave it empty.');
   }
   verify(!config.tradeStaffRoleIds.includes(config.guildId), 'Use a staff role for trade tickets.');
@@ -109,6 +110,10 @@ export async function verifyGuild(guild, config, categoryType) {
   if (config.buildOrderMemberRoleId) {
     const memberRole = roles.get(config.buildOrderMemberRoleId);
     verify(memberRole && memberRole.id !== guild.id && !memberRole.managed, 'Use an existing Member role for build orders.');
+  }
+  if (config.buildOrderCloserRoleId) {
+    const closer = roles.get(config.buildOrderCloserRoleId);
+    verify(closer && closer.id !== guild.id && !closer.managed, 'Use an existing staff role for build ticket closure.');
   }
   if (config.applicationDeveloperRoleId) {
     const developer = roles.get(config.applicationDeveloperRoleId);

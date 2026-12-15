@@ -692,14 +692,18 @@ test('guided Helper application handles blocked DMs, resumes, opens an interview
   assert.match((await recruitmentButton(staff, click('deny', nextId))).content, /No more staff apps/);
 });
 
-test('build ticket claims are exclusive, only the Owner confirms payment, and verified orders pay once', async (t) => {
+test('build ticket claims, payment approval and closing use independent permissions', async (t) => {
   const db = await database(t);
   const buyer = fakeMember(WINNER, ['member']);
   const { ctx, roleStaff, created, messages, deleted } = ticketsContext(db, buyer);
   ctx.config.buildOrderMemberRoleId = 'member';
+  ctx.config.buildOrderCloserRoleId = 'developer';
+  ctx.config.buildOrderPaymentApproverId = '100000000000000176';
   const builder = { ...ctx, actor: fakeMember(BUILDER, [TRACK.test]) };
   const other = { ...ctx, actor: fakeMember(HOST, [TRACK.builder, 'manager']) };
   const owner = { ...ctx, actor: roleStaff };
+  const developer = { ...ctx, actor: fakeMember('100000000000000177', ['developer']) };
+  const approver = { ...ctx, actor: fakeMember(ctx.config.buildOrderPaymentApproverId, []) };
   const panel = await setupBuildRequests(ctx);
   assert.equal(await setupBuildRequests(ctx), panel);
   assert.equal(created[1].name, 'order');
@@ -744,18 +748,24 @@ test('build ticket claims are exclusive, only the Owner confirms payment, and ve
   const secondId = '100000000000000172';
   await buildRequestInteraction(ctx, submit('payment:' + id, ticket.channel_id, proofFields, proofId));
   const payment = await one(db, 'SELECT payment_message_id FROM build_requests WHERE id = $1', [id]);
-  await assert.rejects(buildRequestInteraction(other, press('yes', proofId, payment.payment_message_id)), /Only Aiden/);
-  assert.match(await buildRequestInteraction(owner, press('no', proofId, payment.payment_message_id)), /new payment screenshot/);
+  for (const reviewer of [other, owner, developer]) {
+    await assert.rejects(buildRequestInteraction(reviewer, press('yes', proofId, payment.payment_message_id)), /Only Aiden/);
+  }
+  assert.match(await buildRequestInteraction(approver, press('no', proofId, payment.payment_message_id)), /new payment screenshot/);
   await assert.rejects(logBuildRequest(assigned, id, ticket.channel_id, 100000000n), /Aiden must confirm/);
   await buildRequestInteraction(ctx, submit('payment:' + id, ticket.channel_id, proofFields, secondId));
-  await assert.rejects(buildRequestInteraction(owner, press('yes', proofId, payment.payment_message_id)), /no longer active/);
-  await buildRequestInteraction(owner, press('yes', secondId, payment.payment_message_id));
+  await assert.rejects(buildRequestInteraction(approver, press('yes', proofId, payment.payment_message_id)), /no longer active/);
+  await buildRequestInteraction(approver, press('yes', secondId, payment.payment_message_id));
   await assert.rejects(logBuildRequest(assigned, id, ticket.channel_id, 90000000n), /amount Aiden confirmed/);
   const signed = await logBuildRequest(assigned, id, ticket.channel_id, 100000000n);
   assert.equal(BigInt(signed.order.builder_payout), assigned === builder ? 75000000n : 85000000n);
   assert.equal(signed.order.paid_at, null);
   await assert.rejects(logBuildRequest(assigned, id, ticket.channel_id, 100000000n), /already logged/);
-  await buildRequestInteraction(owner, press('delete'));
+  await assert.rejects(buildRequestInteraction(other, press('close')), /designated build-ticket closer/);
+  await assert.rejects(buildRequestInteraction(other, press('delete')), /designated build-ticket closer/);
+  assert.match((await buildRequestInteraction(owner, press('close'))).content, /Closing deletes/);
+  assert.match((await buildRequestInteraction(developer, press('close'))).content, /Closing deletes/);
+  await buildRequestInteraction(developer, press('delete'));
   assert.deepEqual(deleted, [ticket.channel_id]);
   assert.equal(Number((await payoutTotals(db)).completed), 1);
 });

@@ -18,6 +18,12 @@ const read = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHi
 const botPost = [...read, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.AttachFiles];
 const topicFor = (id) => 'The Cow build request ' + id;
 const paymentApprover = ({ guild, config }) => config.buildOrderPaymentApproverId ?? guild.ownerId;
+function requireBuildCloser({ actor, guild, config }) {
+  const closerRole = config.buildOrderCloserRoleId;
+  ensure(actor.id === guild.ownerId || (closerRole && closerRole !== guild.id && actor.roles.cache.has(closerRole)),
+    'Only the server Owner or the designated build-ticket closer can close build tickets.');
+}
+
 const rowsOf = (...buttons) => new ActionRowBuilder().addComponents(...buttons);
 const control = (key, text, style, disabled = false) => new ButtonBuilder().setCustomId('build:' + key)
   .setLabel(text).setStyle(style).setDisabled(disabled);
@@ -255,7 +261,7 @@ export async function buildRequestInteraction(ctx, interaction) {
   const [, action, id, proofId] = interaction.customId.split(':');
   if (action === 'request' && interaction.isModalSubmit()) return requestBuild(ctx, interaction);
   ensure(isId(id), 'Invalid ticket.');
-  const { actor, guild, db, config } = ctx;
+  const { actor, db, config } = ctx;
   if (interaction.isModalSubmit()) {
     if (action === 'payment') return submitPayment(ctx, interaction, id);
     ensure(action === 'log', 'Unknown build form.');
@@ -267,7 +273,7 @@ export async function buildRequestInteraction(ctx, interaction) {
       (newRank ? ' Promotion to **' + newRank + '** ' + (synced ? 'applied.' : 'is queued.') : '');
   }
   if (action === 'close') {
-    ensure(actor.id === guild.ownerId, 'Only the server Owner can close build tickets.');
+    requireBuildCloser(ctx);
     await getRequest(db, id, interaction.channelId);
     return { content: 'Closing deletes this ticket and its Discord messages.',
       components: [rowsOf(control('delete:' + id, 'Close and delete', ButtonStyle.Danger))] };
@@ -280,7 +286,7 @@ export async function buildRequestInteraction(ctx, interaction) {
       await tx.query('UPDATE build_requests SET builder_id = $1 WHERE id = $2', [actor.id, id]);
       await audit(tx, actor.id, 'build_request_claimed', id);
     } else if (action === 'delete') {
-      ensure(actor.id === guild.ownerId, 'Only the server Owner can close build tickets.');
+      requireBuildCloser(ctx);
       await tx.query('UPDATE build_requests SET closed_at = now() WHERE id = $1', [id]);
       await audit(tx, actor.id, 'build_request_closed', id);
     } else {
