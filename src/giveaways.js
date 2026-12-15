@@ -3,6 +3,7 @@ import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, Channe
 import { audit, one, transaction } from './database.js';
 import { LEVEL, MAX_PROOF, ensure, isId, levelOf } from './rules.js';
 
+let proofUploadInProgress = false;
 const mutedMentions = { parse: [] };
 const memberTicketPermissions = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
@@ -48,7 +49,7 @@ function giveawayMessage(row, ended = false) {
 
 export async function enterGiveaway(db, id, userId) {
   return transaction(db, async (tx) => {
-    const row = await one(tx, 'SELECT *, ends_at > clock_timestamp() AS accepting FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT host_id, ended_at, ends_at > clock_timestamp() AS accepting FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     ensure(row?.accepting && !row.ended_at, 'This giveaway has closed.');
     ensure(row.host_id !== userId, 'The host can’t enter their own giveaway.');
     const result = await tx.query(
@@ -59,22 +60,24 @@ export async function enterGiveaway(db, id, userId) {
 
 export async function drawGiveaway(db, id, actorId = null, isLeadership = false, choose = randomInt) {
   return transaction(db, async (tx) => {
-    const row = await one(tx, 'SELECT *, ends_at <= clock_timestamp() AS due FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT host_id, ended_at, winner_id, closed_at, ends_at <= clock_timestamp() AS due FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     ensure(row, 'Giveaway not found.');
     if (actorId) ensure(row.host_id === actorId || isLeadership, 'Only the host, Owner, or Manager can end this giveaway.');
     if (row.ended_at || (!row.due && !actorId)) return row;
-    const { rows } = await tx.query('SELECT user_id FROM giveaway_entries WHERE giveaway_id = $1 ORDER BY user_id', [id]);
-    const winner = rows.length ? rows[choose(rows.length)].user_id : null;
+    const { entries } = await one(tx, 'SELECT COUNT(*) AS entries FROM giveaway_entries WHERE giveaway_id = $1', [id]);
+    const count = Number(entries);
+    const winner = count ? (await one(tx, `SELECT user_id FROM giveaway_entries WHERE giveaway_id = $1
+      ORDER BY user_id LIMIT 1 OFFSET $2`, [id, choose(count)])).user_id : null;
     const result = await one(tx, `UPDATE giveaways SET winner_id = $1, ended_at = now(), next_action_at = now(),
-      next_notice_at = CASE WHEN $1::text IS NULL THEN NULL ELSE now() END WHERE id = $2 RETURNING *`, [winner, id]);
-    await audit(tx, actorId ?? row.host_id, 'giveaway_drawn', id, { winner, entries: rows.length, scheduled: !actorId });
+      next_notice_at = CASE WHEN $1::text IS NULL THEN NULL ELSE now() END WHERE id = $2 RETURNING ended_at, winner_id, closed_at`, [winner, id]);
+    await audit(tx, actorId ?? row.host_id, 'giveaway_drawn', id, { winner, entries: count, scheduled: !actorId });
     return result;
   });
 }
 
 async function publishGiveaway(ctx, id) {
   await transaction(ctx.db, async (tx) => {
-    const row = await one(tx, 'SELECT * FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT id, message_id, ended_at, channel_id, prize, host_id, ends_at FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     if (row.message_id || row.ended_at) return;
     const channel = await ctx.guild.channels.fetch(row.channel_id);
     const message = await sendOnce(channel, `giveaway:${id}`, giveawayMessage(row));
@@ -84,7 +87,7 @@ async function publishGiveaway(ctx, id) {
 
 async function postResult(ctx, id) {
   await transaction(ctx.db, async (tx) => {
-    const row = await one(tx, 'SELECT * FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT ended_at, result_posted, message_id, channel_id, prize, winner_id FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     if (!row.ended_at || row.result_posted) return;
     if (row.message_id) {
       try {
@@ -101,7 +104,7 @@ async function postResult(ctx, id) {
 
 async function ensureTicket(ctx, id) {
   return transaction(ctx.db, async (tx) => {
-    const row = await one(tx, 'SELECT * FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT winner_id, closed_at, ticket_id, host_id, prize FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     if (!row.winner_id || row.closed_at) return null;
     if (row.ticket_id) {
       try {
@@ -146,7 +149,7 @@ async function ensureTicket(ctx, id) {
 
 async function sendHostNotice(ctx, id, ticket) {
   await transaction(ctx.db, async (tx) => {
-    const row = await one(tx, 'SELECT *, next_notice_at <= now() AS due FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT winner_id, proof_at, ended_at, next_notice_at, prize, host_id, next_notice_at <= now() AS due FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     if (!row.winner_id || row.proof_at || !row.due) return;
     const first = new Date(row.ended_at).getTime() === new Date(row.next_notice_at).getTime();
     const content = first
@@ -169,7 +172,7 @@ export async function recordProof(db, { id, channelId, hostId, name, bytes }) {
     ensure(bytes.length > 0 && bytes.length <= MAX_PROOF, 'Upload a proof file between 1 byte and 8 MiB.');
     const row = await one(tx, `UPDATE giveaways SET proof_at = now(), proof_name = $1, proof_bytes = $2,
       next_notice_at = NULL, next_action_at = now()
-      WHERE id = $3 AND ticket_id = $4 AND host_id = $5 AND winner_id IS NOT NULL AND proof_at IS NULL RETURNING *
+      WHERE id = $3 AND ticket_id = $4 AND host_id = $5 AND winner_id IS NOT NULL AND proof_at IS NULL RETURNING id
     `, [name, bytes, id, channelId, hostId]);
     ensure(row, 'Only the host can submit proof once, in the active payout ticket.');
     await audit(tx, hostId, 'giveaway_proof_submitted', id);
@@ -179,7 +182,7 @@ export async function recordProof(db, { id, channelId, hostId, name, bytes }) {
 
 async function deliverProof(ctx, id, ticket) {
   await transaction(ctx.db, async (tx) => {
-    const row = await one(tx, 'SELECT * FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT proof_at, proof_delivered_at, proof_bytes, proof_name, prize, winner_id FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     if (!row.proof_at || row.proof_delivered_at) return;
     const payload = {
       content: `Payout proof for your giveaway prize **${row.prize}**.`,
@@ -200,7 +203,7 @@ async function deliverProof(ctx, id, ticket) {
 
 async function closeTicket(ctx, id, ticket) {
   await transaction(ctx.db, async (tx) => {
-    const row = await one(tx, 'SELECT * FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
+    const row = await one(tx, 'SELECT proof_delivered_at, closed_at, host_id, winner_id FROM giveaways WHERE id = $1 FOR UPDATE', [id]);
     if (!row.proof_delivered_at || row.closed_at) return;
     await sendOnce(ticket, `closed:${id}`, { content: 'Payout proof delivered. This ticket is closed.' });
     const me = await ctx.guild.members.fetchMe();
@@ -251,7 +254,15 @@ async function downloadProof(attachment) {
     'Upload the proof directly to Discord.');
   const response = await fetch(url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
   ensure(response.ok, 'The upload could not be read. Try reattaching it.');
-  const bytes = Buffer.from(await response.arrayBuffer());
+  const bytes = Buffer.allocUnsafe(attachment.size);
+  let length = 0;
+  ensure(response.body, 'The upload was empty. Try reattaching it.');
+  for await (const chunk of response.body) {
+    ensure(length + chunk.length <= bytes.length, 'The proof exceeded the advertised upload size.');
+    bytes.set(chunk, length);
+    length += chunk.length;
+  }
+  ensure(length === bytes.length, 'The upload was incomplete. Try reattaching it.');
   const name = attachment.name.replace(/[^\w.-]/g, '_').slice(-100) || 'payout-proof';
   return { bytes, name };
 }
@@ -290,8 +301,14 @@ export async function giveawayCommand(ctx, interaction) {
   }
   const row = await one(ctx.db, 'SELECT id, host_id, proof_at FROM giveaways WHERE ticket_id = $1', [interaction.channelId]);
   ensure(row?.host_id === ctx.actor.id && !row.proof_at, 'Only the host can submit proof once, in the active payout ticket.');
-  const asset = await downloadProof(options.getAttachment('receipt', true));
-  await recordProof(ctx.db, { id: row.id, channelId: interaction.channelId, hostId: ctx.actor.id, ...asset });
+  ensure(!proofUploadInProgress, 'Another proof is being saved. Try again shortly.');
+  proofUploadInProgress = true;
+  try {
+    const asset = await downloadProof(options.getAttachment('receipt', true));
+    await recordProof(ctx.db, { id: row.id, channelId: interaction.channelId, hostId: ctx.actor.id, ...asset });
+  } finally {
+    proofUploadInProgress = false;
+  }
   await advanceGiveaway(ctx, row.id);
   const closed = await one(ctx.db, 'SELECT closed_at FROM giveaways WHERE id = $1', [row.id]);
   return closed.closed_at ? 'Proof delivered to the winner. The ticket is closed and reminders have stopped.'

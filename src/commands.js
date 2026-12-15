@@ -1,5 +1,5 @@
-import { ChannelType, SlashCommandBuilder } from 'discord.js';
-import { TRACKS } from './rules.js';
+import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { DEFAULT_PRODUCTS, TRACKS } from './rules.js';
 
 const string = (option, name, description, required = true, max = 120) =>
   option.setName(name).setDescription(description).setRequired(required).setMaxLength(max);
@@ -13,10 +13,23 @@ const id = (option, description) => string(option, 'id', description, true, 20);
 const page = (option) => integer(option, 'page', 'Page number', 1, 100000);
 const reason = (option) => string(option, 'reason', 'Reason for this action', false, 300);
 
+const payoutStatus = (option) => string(option, 'status', 'Filter the history', false)
+  .addChoices({ name: 'All', value: 'all' }, { name: 'Pending', value: 'pending' }, { name: 'Paid', value: 'paid' });
+const worker = (option) => option.setName('worker').setDescription('Discord worker').setRequired(true);
+const price = (option, name) => string(option, name, 'In-game amount, e.g. 16m, 500k, or 1.2b', false, 40);
+const textChannel = (option) => option.setName('channel').setDescription('Server text channel').addChannelTypes(ChannelType.GuildText);
+
 const roots = [
   new SlashCommandBuilder().setName('apply').setDescription('Apply to join a staff team')
     .addStringOption(track)
-    .addStringOption((option) => string(option, 'experience', 'Tell the Owner and Manager about your experience', true, 1400)),
+    .addStringOption((option) => string(option, 'ign', 'Minecraft in-game name', true, 32))
+    .addIntegerOption((option) => integer(option, 'age', 'Your age in years', 1, 120, true))
+    .addStringOption((option) => string(option, 'timezone', 'Time zone, e.g. Europe/Paris or UTC+2', true, 60))
+    .addStringOption((option) => string(option, 'availability', 'When you are usually available', true, 240))
+    .addStringOption((option) => string(option, 'experience', 'Your relevant experience', true, 900))
+    .addStringOption((option) => string(option, 'position', 'The position you are applying for'))
+    .addStringOption((option) => string(option, 'motivation', 'Why you want to join', true, 900))
+    .addStringOption((option) => string(option, 'previous-work', 'Portfolio links or examples of previous work', false, 900)),
   new SlashCommandBuilder().setName('staff').setDescription('Manage staff applications and ranks')
     .addSubcommand((sub) => sub.setName('applications').setDescription('List pending applications').addIntegerOption(page))
     .addSubcommand((sub) => sub.setName('application').setDescription('Read a staff application')
@@ -24,6 +37,8 @@ const roots = [
     .addSubcommand((sub) => sub.setName('approve').setDescription('Approve an applicant and assign their starting rank')
       .addStringOption((option) => id(option, 'Application ID')))
     .addSubcommand((sub) => sub.setName('reject').setDescription('Reject an application')
+      .addStringOption((option) => id(option, 'Application ID')))
+    .addSubcommand((sub) => sub.setName('close').setDescription('Close an application without a decision')
       .addStringOption((option) => id(option, 'Application ID')))
     .addSubcommand((sub) => sub.setName('promote').setDescription('Move a staff member up one rank')
       .addUserOption(member).addStringOption(track))
@@ -72,9 +87,23 @@ const roots = [
       .addStringOption((option) => string(option, 'status', 'Filter the order list', false)
         .addChoices({ name: 'All', value: 'all' }, { name: 'Unpaid', value: 'unpaid' }, { name: 'Paid', value: 'paid' }))
       .addIntegerOption(page)),
-  new SlashCommandBuilder().setName('payout').setDescription('Track payments sent to builders')
-    .addSubcommand((sub) => sub.setName('record').setDescription('Mark a builder payout paid after sending it')
-      .addStringOption((option) => string(option, 'order-id', 'Completed order ID', true, 20))),
+  new SlashCommandBuilder().setName('payout').setDescription('Manage and review worker payments')
+    .addSubcommand((sub) => sub.setName('mine').setDescription('See your private payout totals and history')
+      .addStringOption(payoutStatus).addIntegerOption(page))
+    .addSubcommand((sub) => sub.setName('view').setDescription('See a worker’s payout totals and history')
+      .addUserOption(worker).addStringOption(payoutStatus).addIntegerOption(page))
+    .addSubcommand((sub) => sub.setName('add').setDescription('Add a pending payout for a worker')
+      .addUserOption(worker)
+      .addStringOption((option) => string(option, 'amount', 'Payout amount, e.g. 100M', true, 40))
+      .addStringOption((option) => string(option, 'description', 'What this payment is for', true, 200)))
+    .addSubcommand((sub) => sub.setName('edit').setDescription('Edit a pending worker or build payout')
+      .addStringOption((option) => id(option, 'Payout or build order ID'))
+      .addStringOption((option) => string(option, 'amount', 'New payout amount', false, 40))
+      .addStringOption((option) => string(option, 'description', 'New description for a manual payout', false, 200)))
+    .addSubcommand((sub) => sub.setName('record').setDescription('Mark a payout paid after sending it')
+      .addStringOption((option) => string(option, 'order-id', 'Payout or completed order ID', true, 20)))
+    .addSubcommand((sub) => sub.setName('setup').setDescription('Choose or create the dedicated payout channel')
+      .addChannelOption(textChannel)),
   new SlashCommandBuilder().setName('giveaway').setDescription('Run giveaways and record payout proof')
     .addSubcommand((sub) => sub.setName('start').setDescription('Start a giveaway with a button to enter')
       .addStringOption((option) => string(option, 'prize', 'What the winner receives'))
@@ -86,4 +115,20 @@ const roots = [
       .addAttachmentOption((option) => option.setName('receipt').setDescription('Screenshot or receipt to send to the winner').setRequired(true))),
 ];
 
-export const commands = () => roots.map((command) => command.toJSON());
+export function commands(products = DEFAULT_PRODUCTS) {
+  const product = (option) => string(option, 'item', 'Product to update', true, 30)
+    .addChoices(...Object.entries(products).map(([value, name]) => ({ name, value })));
+  const setprice = new SlashCommandBuilder().setName('setprice').setDescription('Update either price for a product')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addStringOption(product)
+    .addStringOption((option) => price(option, 'buy'))
+    .addStringOption((option) => price(option, 'sell'));
+  const pricead = new SlashCommandBuilder().setName('pricead').setDescription('Link an existing product advertisement')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand((sub) => sub.setName('bind').setDescription('Link an existing advertisement sent by The Cow')
+      .addStringOption(product)
+      .addStringOption((option) => string(option, 'message', 'Existing message link or message ID'))
+      .addChannelOption(textChannel)
+      .addStringOption((option) => string(option, 'image', 'Filename of the old ad if the message has several images', false)));
+  return [...roots, setprice, pricead].map((command) => command.toJSON());
+}

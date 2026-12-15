@@ -1,17 +1,31 @@
-import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
+import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags, Options } from 'discord.js';
+import { apply, applicationButton, applicationStaffCommand, isApplicationStaffCommand, runApplicationTickets } from './applications.js';
 import { commands } from './commands.js';
 import { loadConfig, verifyGuild } from './config.js';
 import { connect, migrate } from './database.js';
 import { enterGiveaway, giveawayCommand, runGiveaways } from './giveaways.js';
 import { modCommand } from './moderation.js';
-import { logOrderCommand, orderCommand, payoutCommand, runBuilderNotices, viewPayoutCommand } from './orders.js';
+import { logOrderCommand, orderCommand, runBuilderNotices, viewPayoutCommand } from './orders.js';
+import { payoutCommand } from './payouts.js';
+import { bindAdvertisement, runPriceAds, setPrice } from './products.js';
+import { tradeButton, runTradeTickets } from './trades.js';
 import { UserError } from './rules.js';
-import { apply, runRoleSync, staff } from './staff.js';
+import { runRoleSync, staff } from './staff.js';
 
 const handlers = {
-  apply, staff, mod: modCommand, order: orderCommand, logorder: logOrderCommand,
-  view: viewPayoutCommand, payout: payoutCommand, giveaway: giveawayCommand,
+  apply,
+  staff: (ctx, interaction) => isApplicationStaffCommand(interaction.options.getSubcommand())
+    ? applicationStaffCommand(ctx, interaction) : staff(ctx, interaction),
+  mod: modCommand,
+  order: orderCommand,
+  logorder: logOrderCommand,
+  view: viewPayoutCommand,
+  payout: payoutCommand,
+  giveaway: giveawayCommand,
+  setprice: setPrice,
+  pricead: bindAdvertisement,
 };
+const buttons = { app: applicationButton, trade: tradeButton };
 const allowedMentions = { parse: [] };
 
 async function main() {
@@ -20,6 +34,11 @@ async function main() {
   const client = new Client({
     intents: [GatewayIntentBits.Guilds],
     allowedMentions,
+    makeCache: Options.cacheWithLimits({
+      ...Options.DefaultMakeCacheSettings,
+      MessageManager: 20,
+      GuildMemberManager: { maxSize: 100, keepOverLimit: (member) => member.id === member.client.user?.id },
+    }),
     rest: { timeout: 15000, retries: 2 },
   });
   let timer;
@@ -49,7 +68,9 @@ async function main() {
     client.on(Events.InteractionCreate, async (interaction) => {
       if (closing || interaction.guildId !== config.guildId) return;
       const isEntry = interaction.isButton() && interaction.customId.startsWith('gw:');
-      if (!isEntry && (!interaction.isChatInputCommand() || !Object.hasOwn(handlers, interaction.commandName))) return;
+      const button = interaction.isButton() ? interaction.customId.split(':', 1)[0] : null;
+      const buttonHandler = Object.hasOwn(buttons, button) ? buttons[button] : null;
+      if (!isEntry && !buttonHandler && (!interaction.isChatInputCommand() || !Object.hasOwn(handlers, interaction.commandName))) return;
       try {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         let content;
@@ -58,13 +79,14 @@ async function main() {
           content = entered ? 'You’re entered. Good luck!' : 'You’re already entered.';
         } else {
           const actor = await guild.members.fetch({ user: interaction.user.id, force: true });
-          content = await handlers[interaction.commandName]({ ...context, actor }, interaction);
+          const handler = buttonHandler ?? handlers[interaction.commandName];
+          content = await handler({ ...context, actor }, interaction);
         }
-        await interaction.editReply({ content, allowedMentions });
+        await interaction.editReply({ ...(typeof content === 'string' ? { content } : content), allowedMentions });
       } catch (error) {
         const expected = error instanceof UserError;
         if (!expected) {
-          console.warn('Discord interaction failed', { command: interaction.commandName ?? 'giveaway entry',
+          console.warn('Discord interaction failed', { command: interaction.commandName ?? button,
             code: error.code ?? error.name, id: interaction.id });
         }
         const content = expected ? error.message
@@ -72,7 +94,8 @@ async function main() {
         if (interaction.deferred) await interaction.editReply({ content, allowedMentions }).catch(() => {});
       }
     });
-    await guild.commands.set(commands());
+    const registered = commands(config.products);
+    await guild.commands.set(registered);
 
     function tick() {
       if (currentTick || closing || !client.isReady()) return;
@@ -80,6 +103,9 @@ async function main() {
         ['giveaways', runGiveaways(context)],
         ['staff role changes', runRoleSync(context)],
         ['builder reminders', runBuilderNotices(context)],
+        ['application tickets', runApplicationTickets(context)],
+        ['trade tickets', runTradeTickets(context)],
+        ['product advertisements', runPriceAds(context)],
       ];
       currentTick = Promise.allSettled(work.map(([, result]) => result)).then((results) => {
         results.forEach((result, index) => {
@@ -91,7 +117,7 @@ async function main() {
     }
     tick();
     timer = setInterval(tick, 15000);
-    console.log(`The Cow is ready in ${guild.name}. Registered ${commands().length} slash commands.`);
+    console.log(`The Cow is ready in ${guild.name}. Registered ${registered.length} slash commands.`);
   } catch (error) {
     await shutdown();
     throw error;

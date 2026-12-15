@@ -26,8 +26,6 @@ CREATE TABLE IF NOT EXISTS staff_applications (
   reviewed_at timestamptz,
   submitted_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_pending_staff_application
-  ON staff_applications (user_id, track) WHERE state = 'pending';
 
 CREATE TABLE IF NOT EXISTS build_orders (
   id text PRIMARY KEY,

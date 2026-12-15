@@ -60,11 +60,11 @@ export async function payoutTotals(db, builderId = null) {
     COALESCE(SUM(quote_amount::numeric - estimated_expenses - estimated_payout) FILTER (WHERE state = 'booked'), 0) AS expected,
     COALESCE(SUM(revenue) FILTER (WHERE state = 'complete'), 0) AS revenue,
     COALESCE(SUM(expenses) FILTER (WHERE state = 'complete'), 0) AS expenses,
-    COALESCE(SUM(builder_payout) FILTER (WHERE state = 'complete'), 0) AS payouts,
-    COALESCE(SUM(builder_payout) FILTER (WHERE state = 'complete' AND paid_at IS NOT NULL), 0) AS paid,
-    COALESCE(SUM(builder_payout) FILTER (WHERE state = 'complete' AND paid_at IS NULL), 0) AS unpaid,
-    COALESCE(SUM(GREATEST(revenue::numeric - expenses - builder_payout, 0)) FILTER (WHERE state = 'complete'), 0) AS profit,
-    COALESCE(SUM(GREATEST(expenses::numeric + builder_payout - revenue, 0)) FILTER (WHERE state = 'complete'), 0) AS loss
+    COALESCE(SUM(COALESCE(payout_override, builder_payout)) FILTER (WHERE state = 'complete'), 0) AS payouts,
+    COALESCE(SUM(COALESCE(payout_override, builder_payout)) FILTER (WHERE state = 'complete' AND paid_at IS NOT NULL), 0) AS paid,
+    COALESCE(SUM(COALESCE(payout_override, builder_payout)) FILTER (WHERE state = 'complete' AND paid_at IS NULL), 0) AS unpaid,
+    COALESCE(SUM(GREATEST(revenue::numeric - expenses - COALESCE(payout_override, builder_payout), 0)) FILTER (WHERE state = 'complete'), 0) AS profit,
+    COALESCE(SUM(GREATEST(expenses::numeric + COALESCE(payout_override, builder_payout) - revenue, 0)) FILTER (WHERE state = 'complete'), 0) AS loss
     FROM build_orders WHERE ($1::text IS NULL OR builder_id = $1)`, [builderId]);
 }
 
@@ -142,19 +142,10 @@ export async function viewPayoutCommand(ctx, interaction) {
     `Expected net from open quotes: **${money(totals.expected)}**`,
     '',
     `**Completed orders** · ${filter} · Page ${page}`,
-    ...rows.map((row) => `\`${row.id}\` · <@${row.builder_id}> · ${money(row.builder_payout)} · ${row.paid_at ? 'paid' : 'unpaid'}`),
+    ...rows.map((row) => `\`${row.id}\` · <@${row.builder_id}> · ${money(row.payout_override ?? row.builder_payout)} · ${row.paid_at ? 'paid' : 'unpaid'}`),
   ];
   if (!rows.length) result.push('No completed orders on this page.');
   return result.join('\n');
-}
-
-export async function payoutCommand(ctx, interaction) {
-  requireLeadership(ctx.actor, ctx.guild, ctx.config);
-  const id = interaction.options.getString('order-id', true).trim();
-  ensure(isId(id), 'Enter a valid order ID.');
-  const { order, alreadyPaid } = await markPaid(ctx.db, id, ctx.actor.id);
-  if (alreadyPaid) return `Payout for \`${id}\` was already marked paid.`;
-  return `Marked **${money(order.builder_payout)}** for <@${order.builder_id}> paid on order \`${id}\`.`;
 }
 
 export async function runBuilderNotices(ctx) {
@@ -162,19 +153,20 @@ export async function runBuilderNotices(ctx) {
     const server = await one(tx, 'SELECT *, now() AS checked_at FROM cow_server FOR UPDATE');
     if (server.next_builder_retry_at > server.checked_at) return;
     if (server.next_builder_notice_at > server.checked_at) {
-      const unpaid = await one(tx, "SELECT id FROM build_orders WHERE state = 'complete' AND paid_at IS NULL LIMIT 1");
+      const unpaid = await one(tx, 'SELECT id FROM payout_entries WHERE paid_at IS NULL LIMIT 1');
       if (!unpaid) await tx.query('UPDATE cow_server SET next_builder_notice_at = now()');
       return;
     }
-    const { rows } = await tx.query(`SELECT builder_id, SUM(builder_payout) AS balance, COUNT(*) AS orders
-      FROM build_orders WHERE state = 'complete' AND paid_at IS NULL
-      GROUP BY builder_id ORDER BY balance DESC, builder_id`);
+    const { rows } = await tx.query(`WITH balances AS (
+      SELECT worker_id, SUM(amount) AS balance, COUNT(*) AS payouts
+      FROM payout_entries WHERE paid_at IS NULL GROUP BY worker_id
+    ) SELECT worker_id, balance, payouts, SUM(balance) OVER () AS total, COUNT(*) OVER () AS workers
+      FROM balances ORDER BY balance DESC, worker_id LIMIT 15`);
     if (!rows.length) return;
-    const total = rows.reduce((sum, row) => sum + BigInt(row.balance), 0n);
     const text = [
-      `**The Cow payout reminder** · ${money(total)} unpaid across ${rows.length} builder(s)`,
-      ...rows.slice(0, 15).map((row) => `<@${row.builder_id}> · ${money(row.balance)} across ${row.orders} order(s)`),
-      'Use /view payout with status unpaid in the server for the full list and /payout record after sending payment.',
+      `**The Cow payout reminder** · ${money(rows[0].total)} unpaid across ${rows[0].workers} worker(s)`,
+      ...rows.map((row) => `<@${row.worker_id}> · ${money(row.balance)} across ${row.payouts} payout(s)`),
+      'Use /payout view in the server to see a worker’s ledger and /payout record after sending payment.',
     ].join('\n');
     try {
       const recipient = await ctx.client.users.fetch(ctx.config.payoutRecipientId ?? ctx.guild.ownerId);

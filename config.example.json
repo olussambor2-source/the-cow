@@ -2,6 +2,11 @@
   "guildId": "",
   "payoutRecipientId": "",
   "giveawayCategoryId": "",
+  "applicationCategoryId": "",
+  "tradeCategoryId": "",
+  "payoutChannelId": "",
+  "tradeStaffRoleIds": [],
+  "products": { "skeleton_spawner": "Skeleton Spawners" },
   "managerRoleId": "",
   "muteRoleId": "",
   "minorRoles": {

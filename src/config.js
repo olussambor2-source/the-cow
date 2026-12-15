@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { PermissionFlagsBits } from 'discord.js';
-import { BUILDERS, MANAGEMENT, isId } from './rules.js';
+import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { BUILDERS, DEFAULT_PRODUCTS, MANAGEMENT, isId } from './rules.js';
 
 const requiredPermissions = [
   'ViewChannel', 'SendMessages', 'ReadMessageHistory', 'AttachFiles', 'ManageChannels',
@@ -21,6 +21,15 @@ export function loadConfig(env = process.env) {
   const dataDir = env.COW_DATA_DIR?.trim() || null;
   verify(Boolean(databaseUrl) !== Boolean(dataDir), 'Set one of DATABASE_URL or COW_DATA_DIR.');
   const raw = JSON.parse(env.COW_CONFIG || readFileSync('config.json', 'utf8'));
+  verify(raw.products === undefined || (raw.products && typeof raw.products === 'object' && !Array.isArray(raw.products)),
+    'Set products to a map of product keys to display names.');
+  const products = { ...DEFAULT_PRODUCTS, ...raw.products };
+  verify(Object.keys(products).length <= 25 && Object.entries(products).every(([key, name]) =>
+    /^[a-z][a-z0-9_]{0,29}$/.test(key) && typeof name === 'string' && name.trim().length > 0 &&
+    name.length <= 60 && !/[\r\n]/.test(name)), 'Configure up to 25 valid product keys and display names.');
+  verify(raw.tradeStaffRoleIds === undefined || (Array.isArray(raw.tradeStaffRoleIds) &&
+    raw.tradeStaffRoleIds.length <= 10 && raw.tradeStaffRoleIds.every(isId)),
+  'Set tradeStaffRoleIds to a list of up to 10 Discord role IDs.');
   const config = {
     token: env.DISCORD_TOKEN.trim(),
     databaseUrl,
@@ -28,6 +37,11 @@ export function loadConfig(env = process.env) {
     guildId: raw.guildId,
     payoutRecipientId: raw.payoutRecipientId || null,
     giveawayCategoryId: raw.giveawayCategoryId,
+    applicationCategoryId: raw.applicationCategoryId || null,
+    tradeCategoryId: raw.tradeCategoryId || null,
+    payoutChannelId: raw.payoutChannelId || null,
+    tradeStaffRoleIds: raw.tradeStaffRoleIds ?? [],
+    products,
     managerRoleId: raw.managerRoleId,
     muteRoleId: raw.muteRoleId,
     minorRoles: raw.minorRoles ?? {},
@@ -48,7 +62,11 @@ export function loadConfig(env = process.env) {
   for (const [label, value] of [['guildId', config.guildId], ['giveawayCategoryId', config.giveawayCategoryId], ...roles]) {
     verify(isId(value), `Set a valid Discord ID for ${label}.`);
   }
-  verify(!config.payoutRecipientId || isId(config.payoutRecipientId), 'Set a valid payoutRecipientId or leave it empty.');
+  for (const key of ['payoutRecipientId', 'applicationCategoryId', 'tradeCategoryId', 'payoutChannelId']) {
+    verify(!config[key] || isId(config[key]), 'Set a valid Discord ID for ' + key + ' or leave it empty.');
+  }
+  verify(!config.tradeStaffRoleIds.includes(config.guildId), 'Use a staff role for trade tickets.');
+
   verify(new Set(roles.map(([, id]) => id)).size === roles.length, 'Use a distinct Discord role ID for every configured role.');
   return config;
 }
@@ -56,13 +74,29 @@ export function loadConfig(env = process.env) {
 export async function verifyGuild(guild, config, categoryType) {
   const roles = await guild.roles.fetch();
   const me = await guild.members.fetchMe();
-  const category = await guild.channels.fetch(config.giveawayCategoryId);
-  verify(category?.type === categoryType, 'giveawayCategoryId must point to a category on the configured server.');
   for (const permission of requiredPermissions) {
     verify(me.permissions.has(PermissionFlagsBits[permission]), `Give The Cow the Discord permission ${permission}.`);
-    verify(category.permissionsFor(me)?.has(PermissionFlagsBits[permission]) ||
-      !['ViewChannel', 'SendMessages', 'ReadMessageHistory', 'AttachFiles', 'ManageChannels', 'ManageRoles'].includes(permission),
-    `Give The Cow ${permission} in the giveaway category.`);
+  }
+  const categories = new Map([
+    [config.giveawayCategoryId, 'giveawayCategoryId'],
+    ...(config.applicationCategoryId ? [[config.applicationCategoryId, 'applicationCategoryId']] : []),
+    ...(config.tradeCategoryId ? [[config.tradeCategoryId, 'tradeCategoryId']] : []),
+  ]);
+  for (const [id, label] of categories) {
+    const category = await guild.channels.fetch(id);
+    verify(category?.type === categoryType, label + ' must point to a category on the configured server.');
+    for (const permission of ['ViewChannel', 'SendMessages', 'ReadMessageHistory', 'AttachFiles', 'ManageChannels', 'ManageRoles']) {
+      verify(category.permissionsFor(me)?.has(PermissionFlagsBits[permission]),
+        'Give The Cow ' + permission + ' in the category configured by ' + label + '.');
+    }
+  }
+  if (config.payoutChannelId) {
+    const channel = await guild.channels.fetch(config.payoutChannelId);
+    verify(channel?.type === ChannelType.GuildText, 'payoutChannelId must point to a server text channel.');
+  }
+  for (const roleId of config.tradeStaffRoleIds ?? []) {
+    const role = roles.get(roleId);
+    verify(role && roleId !== guild.id && !role.managed, 'Choose existing staff roles for trade tickets.');
   }
   const manager = roles.get(config.managerRoleId);
   verify(manager && manager.id !== guild.id && !manager.managed, 'Configure a regular Manager role.');

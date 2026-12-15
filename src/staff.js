@@ -1,5 +1,5 @@
 import { audit, one, transaction } from './database.js';
-import { DAY, LEVEL, RANKS, ensure, isId, levelOf, promotionDate, rankOf } from './rules.js';
+import { DAY, LEVEL, RANKS, ensure, levelOf, promotionDate, rankOf } from './rules.js';
 
 export function requireLeadership(actor, guild, config) {
   ensure(levelOf(actor, guild, config) >= LEVEL.manager, 'Only the Owner and Manager can do that.');
@@ -64,59 +64,6 @@ export async function runRoleSync(ctx) {
   for (const row of rows) await syncStaffRole(ctx, row.user_id, row.track);
 }
 
-export async function apply(ctx, interaction) {
-  const { db, config } = ctx;
-  const track = interaction.options.getString('team', true);
-  const experience = interaction.options.getString('experience', true).trim();
-  ensure(experience.length >= 5, 'Enter at least five characters about your experience.');
-  ensure(rankOf(ctx.actor, config, track) < 0, 'You already have a role on this team.');
-  const result = await transaction(db, async (tx) => {
-    const row = await lockStaff(tx, ctx.actor, config, track);
-    ensure(!row || row.role_synced, 'Your team role is being assigned.');
-    return one(tx, `INSERT INTO staff_applications (id, user_id, track, experience) VALUES ($1, $2, $3, $4)
-      ON CONFLICT (user_id, track) WHERE state = 'pending' DO NOTHING RETURNING id`,
-    [interaction.id, ctx.actor.id, track, experience]);
-  });
-  ensure(result, 'You already have a pending application on that team.');
-  return `Application submitted. Your application ID is \`${result.id}\`.`;
-}
-
-async function listApplications(db, page) {
-  const { rows } = await db.query(`SELECT id, user_id, track FROM staff_applications
-    WHERE state = 'pending' ORDER BY submitted_at, id LIMIT 15 OFFSET $1`, [(page - 1) * 15]);
-  if (!rows.length) return 'No pending applications on this page.';
-  return ['**Pending staff applications**', ...rows.map((row) => `\`${row.id}\` · <@${row.user_id}> · ${row.track}`)].join('\n');
-}
-
-async function reviewApplication(ctx, id, approve) {
-  const { db, guild, config, actor } = ctx;
-  const app = await transaction(db, async (tx) => {
-    const row = await one(tx, 'SELECT * FROM staff_applications WHERE id = $1 FOR UPDATE', [id]);
-    ensure(row?.state === 'pending', 'That application is unavailable or has already been reviewed.');
-    const target = await guild.members.fetch({ user: row.user_id, force: true }).catch((error) => {
-      if (error.code === 10007) return null;
-      throw error;
-    });
-    if (target) requireLowerStaff(actor, target, guild, config);
-    if (approve) {
-      ensure(target, 'That applicant is no longer on the server.');
-      const record = await lockStaff(tx, target, config, row.track);
-      ensure(rankOf(target, config, row.track) < 0 && !record,
-        'The applicant already has a rank recorded on this team.');
-      await tx.query('INSERT INTO staff_members (user_id, track, rank, role_synced) VALUES ($1, $2, 0, false)',
-        [target.id, row.track]);
-    }
-    const state = approve ? 'approved' : 'rejected';
-    await tx.query('UPDATE staff_applications SET state = $1, reviewed_by = $2, reviewed_at = now() WHERE id = $3',
-      [state, actor.id, id]);
-    await audit(tx, actor.id, `application_${state}`, id, { userId: row.user_id, track: row.track });
-    return row;
-  });
-  if (!approve) return `Rejected application \`${id}\`.`;
-  const synced = await syncStaffRole(ctx, app.user_id, app.track);
-  return `Approved <@${app.user_id}> as **${RANKS[app.track][0].name}**.${synced ? '' : ' Discord role assignment is queued.'}`;
-}
-
 async function changeRank(ctx, target, track, direction) {
   const { db, config, actor } = ctx;
   const result = await transaction(db, async (tx) => {
@@ -158,15 +105,6 @@ export async function staff(ctx, interaction) {
   requireLeadership(ctx.actor, ctx.guild, ctx.config);
   const { options } = interaction;
   const command = options.getSubcommand();
-  if (command === 'applications') return listApplications(ctx.db, options.getInteger('page') ?? 1);
-  if (['application', 'approve', 'reject'].includes(command)) {
-    const id = options.getString('id', true).trim();
-    ensure(isId(id), 'Enter a valid application ID.');
-    if (command !== 'application') return reviewApplication(ctx, id, command === 'approve');
-    const app = await one(ctx.db, 'SELECT * FROM staff_applications WHERE id = $1', [id]);
-    ensure(app, 'Application not found.');
-    return `**${app.track} application** · <@${app.user_id}> · ${app.state}\n${app.experience}`;
-  }
   const user = options.getUser('member', true);
   const target = await ctx.guild.members.fetch({ user: user.id, force: true });
   requireLowerStaff(ctx.actor, target, ctx.guild, ctx.config);

@@ -1,9 +1,10 @@
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import pg from 'pg';
 
 export async function connect({ databaseUrl, dataDir }) {
-  if (databaseUrl) return new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 10000 });
+  if (databaseUrl) return new pg.Pool({ connectionString: databaseUrl, max: 3, idleTimeoutMillis: 15000,
+    connectionTimeoutMillis: 10000, options: '-c work_mem=2MB' });
   const directory = resolve(dataDir);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   return openEmbeddedDatabase(directory);
@@ -49,13 +50,22 @@ export async function transaction(db, work) {
 
 export async function migrate(db, guildId) {
   const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+  const migrations = new URL('./migrations/', import.meta.url);
+  const versions = (await readdir(migrations)).filter((name) => /^\d{3}-[a-z-]+\.sql$/.test(name)).sort();
   await transaction(db, async (tx) => {
     await tx.query('SELECT pg_advisory_xact_lock(482234792)');
-    if (tx.exec) await tx.exec(schema);
-    else await tx.query(schema);
+    const run = (sql) => tx.exec ? tx.exec(sql) : tx.query(sql);
+    await run(schema);
     await tx.query('INSERT INTO cow_server (guild_id) VALUES ($1) ON CONFLICT DO NOTHING', [guildId]);
     const server = await one(tx, 'SELECT guild_id FROM cow_server');
     if (server.guild_id !== guildId) throw new Error('This database already belongs to another Discord server.');
+    await tx.query(`CREATE TABLE IF NOT EXISTS cow_schema_migrations
+      (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
+    for (const version of versions) {
+      if (await one(tx, 'SELECT version FROM cow_schema_migrations WHERE version = $1', [version])) continue;
+      await run(await readFile(new URL(version, migrations), 'utf8'));
+      await tx.query('INSERT INTO cow_schema_migrations (version) VALUES ($1)', [version]);
+    }
   });
 }
 

@@ -1,6 +1,6 @@
 # The Cow
 
-The Cow is a Discord bot for Aiden Moo’s building server. It handles builder ranks and payouts, staff applications and moderation, and giveaways with private payout tickets.
+The Cow is a Discord bot for Aiden Moo’s building server. It handles builder ranks, private staff applications, worker payouts, moderation, giveaway claims, and product trade tickets.
 
 The bot runs on Node.js 24. It can save records in a persistent directory using embedded PostgreSQL or connect to a PostgreSQL service. The database holds orders, payouts, giveaway winners, and due reminders so the bot can resume after a restart. Run one instance for one Discord server.
 
@@ -79,9 +79,14 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
 | `/logorder` | Enter what the buyer paid, plus an optional quote ID and actual expenses. The bot records your cut and progress. |
 | `/order cancel` | Cancel an open quote you own. Owner and Manager can cancel any open quote. |
 | `/view payout` | View open quote estimates, actual profit and loss, payouts, and orders. Owner and Manager can filter by builder or payment status. |
-| `/payout record` | Owner and Manager mark an order’s builder payout paid after sending the money. |
+| `/payout setup [channel]` | Owner or Manager selects a text channel or creates the dedicated payout channel. |
+| `/payout mine [status] [page]` | Workers see their own pending and completed payouts, total earnings received, and history in a private response. |
+| `/payout view worker [status] [page]` | Owner or Manager opens a worker’s private payout ledger. |
+| `/payout add worker amount description` | Owner or Manager adds a pending manual payout for any worker. |
+| `/payout edit id [amount] [description]` | Owner or Manager edits an unpaid payout. Build order payouts accept an amount adjustment and retain the original rate and calculated cut. |
+| `/payout record order-id` | Owner or Manager marks either a build order payout or a manual payout paid after sending the money. |
 
-Amounts support whole units and suffixes such as `100M` and `2.5B`. The Cow rounds the builder's cut down to the nearest whole unit. It treats blank expenses as zero. Expected net uses the quote, estimated expenses, and the builder’s rate when quoted. Actual profit or loss uses the buyer’s payment, actual expenses, and the rate at completion. Paid status tracks whether the builder received their cut. Aiden receives one daily DM while builder payouts are outstanding. Keep DMs from the server enabled on that account.
+Amounts support whole units and suffixes such as `100M` and `2.5B`. The Cow rounds the builder's cut down to the nearest whole unit. It treats blank expenses as zero. Expected net uses the quote, estimated expenses, and the builder’s rate when quoted. Actual profit or loss uses the buyer’s payment, actual expenses, and the rate at completion. Paid status tracks whether the worker received their payout. Aiden receives one daily DM while payouts are outstanding. Keep DMs from the server enabled on that account. The dedicated channel uses normal Discord visibility, and each response is visible only to the person who ran the command. Paid entries are locked. The audit table records additions, changes, and payment confirmations. The build finance report remains scoped to build orders.
 
 | Builder rank | Rate | Automatic promotion for a new Test Builder |
 | --- | ---: | --- |
@@ -94,7 +99,7 @@ Builds 5, 10, and 15 pay at the previous rank before triggering the promotion. A
 
 ## Staff and moderation
 
-Use `/apply` to apply as a builder or management staff member. Owner and Manager can view, approve, and reject applications using `/staff`. Approved applicants start as Test Builder or Trial Helper. Manual promotions and demotions move one rank at a time. Manager commands are restricted by the staff hierarchy, including protection for the Owner and other Managers.
+Use `/apply` with the team, Minecraft IGN, age, timezone, availability, experience, desired position, motivation, and optional previous work. The bot saves the answers and immediately opens a private ticket for the applicant, Owner, and Manager. Discord administrators retain their usual channel access. Staff can **Accept**, **Deny**, or **Close** the application from the ticket. The bot disables the buttons and makes the applicant’s ticket read-only after review. Members can have one active application per team. Owner and Manager can also use `/staff applications`, `/staff application`, `/staff approve`, `/staff reject`, and `/staff close`. Pre-upgrade applications remain reviewable through `/staff` with their original answers. Approved applicants start as Test Builder or Trial Helper. Manual promotions and demotions move one rank at a time. Manager commands are restricted by the staff hierarchy, including protection for the Owner and other Managers.
 
 | Management rank | Minimum time before the next rank | Additional authority |
 | --- | --- | --- |
@@ -115,4 +120,32 @@ Time is counted at the current rank. Owner and Manager make the promotion decisi
 2. At the draw, The Cow picks one entrant, updates the giveaway post, and opens a private ticket. It DMs the host with the winner and repeats every 24 hours while payout proof is outstanding.
 3. The host uses `/giveaway proof` in the private ticket with a receipt or screenshot of up to 8 MiB. The bot stops reminders, sends the proof to the winner, and makes the ticket read-only. If Discord blocks a DM, the bot posts the notice or proof in the private ticket so the participants can still see it.
 
-Run `npm test` to check the payout math, rank boundaries, ledger, and giveaway state transitions. The tests use an embedded PostgreSQL engine and simulate Discord messages.
+## Product advertisements and trade tickets
+
+`/setprice item:skeleton_spawner buy:16m sell:18m` sets both prices. Provide either field by itself to update just that price. Values use whole in-game units and accept formats such as `16m`, `500k`, and `1.2b`. Both values must exist before the bot can update the ad. Discord Administrator access or server ownership is required.
+
+Use `/pricead bind item:skeleton_spawner message:<Discord message link>` to attach the product to an existing message sent by The Cow. You can provide a raw message ID and channel instead. For messages with multiple images, pass the old ad’s filename in the `image` option. The bot updates the same message with formatted text and **Buy** and **Sell** buttons, removes the selected old ad image, and keeps other attachments. Discord restricts message edits to the author, so a post from a member or another bot needs a bot-owned replacement approved by the server team.
+
+Prices are written from the server’s perspective. The server pays the **buy** price when a customer clicks **Sell**, and the customer pays the **sell** price when they click **Buy**. Each button opens a private ticket for the customer and trade staff, with the unit price captured from the advertisement as displayed. The customer and trade staff can close the ticket. Completed trades are coordinated in Discord. The bot stores the quote and ticket history.
+
+## Optional workflow settings
+
+Add these keys to `config.json` or `COW_CONFIG` as needed.
+
+| Key | Purpose |
+| --- | --- |
+| `applicationCategoryId` | Category for application tickets. Defaults to the giveaway category. |
+| `tradeCategoryId` | Category for trade tickets. Defaults to the giveaway category. |
+| `tradeStaffRoleIds` | Extra roles allowed in trade tickets. Manager and Owner already have access. |
+| `payoutChannelId` | Optional existing payout text channel. `/payout setup` stores the current choice in the database. |
+| `products` | Map of product keys to display names. Skeleton spawners are included by default. Up to 25 products appear in the slash command picker. |
+
+Leave closed tickets available for review or move them to an archive as the categories fill. Give The Cow channel access and overwrite permissions in its ticket categories. Enable **Use Application Commands** for members in the channels where they should apply or view payouts.
+
+## Upgrading an existing deployment
+
+Stop the bot briefly and back up the existing database before updating files. Keep the token, configuration, and current database directory. On startup, migration `001-workflows.sql` adds application ticket fields, manual payouts, product prices, and trade tickets. It replaces the existing pending application index with an equivalent constraint that also lets staff close applications. The migration runs inside one transaction and records its version. Existing staff, payout, build, and giveaway records are retained.
+
+The PostgreSQL client pool is limited to three connections with 2 MiB query work memory. Embedded PostgreSQL uses one connection and 16 MiB shared buffers. Worker history is paginated, reminder queries return up to 15 balances, and recovery jobs read bounded batches. Discord message and member caches are capped. The text advertisement requires no renderer or image buffers.
+
+Run `npm test` locally. The suite uses embedded PostgreSQL and simulated Discord interactions to check migrations, persistence, price and permission checks, persistent ticket state and duplicate prevention, payout history, and the original giveaway and promotion flows.

@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Collection, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
+import { ChannelType, Collection, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
+import { apply, reviewApplication, saveApplication } from '../src/applications.js';
 import { commands } from '../src/commands.js';
 import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js';
 import { advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
 import { bookOrder, logOrder, markPaid, payoutTotals, runBuilderNotices } from '../src/orders.js';
-import { amount, cut, DAY, LEVEL, promotionDate, timeoutLimit } from '../src/rules.js';
+import { addPayout, editPayout, payoutCommand, recordPayout, workerLedger } from '../src/payouts.js';
+import { bindAdvertisement, priceText, savePrices, setPrice, syncAdvertisement } from '../src/products.js';
+import { saveTrade, tradeButton } from '../src/trades.js';
+import { amount, cut, DAY, DEFAULT_PRODUCTS, LEVEL, promotionDate, timeoutLimit } from '../src/rules.js';
 import { requireLeadership, requireLowerStaff } from '../src/staff.js';
 
 const GUILD = '100000000000000001';
@@ -46,6 +50,10 @@ test('the hosted database preserves records and unpaid balances after a restart'
   try {
     await migrate(db, GUILD);
     await logOrder({ db, actor, config }, { requestId: 'restart-test', title: 'Build', paid, expenses: 10n });
+    await addPayout(db, { id: 'restart-manual', workerId: BUILDER, value: 15n, description: 'Support', actorId: OWNER });
+    await savePrices(db, 'skeleton_spawner', { buy: 16000000n, sell: 18000000n }, OWNER);
+    await saveApplication({ db, actor: fakeMember(WINNER, []), config }, 'restart-application',
+      { track: 'builder', experience: 'Sample experience', answers: { ign: 'SampleIGN' } });
     await db.query("INSERT INTO giveaways (id, host_id, prize, channel_id, ends_at, next_notice_at) " +
       "VALUES ('restart-giveaway', $1, '100M', 'channel', now() + interval '1 day', now() + interval '1 day')", [HOST]);
   } finally {
@@ -57,6 +65,11 @@ test('the hosted database preserves records and unpaid balances after a restart'
     const persisted = await payoutTotals(reopened);
     assert.equal(BigInt(persisted.revenue), paid);
     assert.equal(BigInt(persisted.unpaid), cut(paid, 75));
+    assert.equal(BigInt((await workerLedger(reopened, BUILDER)).totals.pending), cut(paid, 75) + 15n);
+    assert.equal(BigInt((await one(reopened, 'SELECT sell_price FROM product_prices')).sell_price), 18000000n);
+    const application = await one(reopened, 'SELECT answers, ticket_version, ticket_synced FROM staff_applications');
+    assert.equal(application.answers.ign, 'SampleIGN');
+    assert(application.ticket_version > application.ticket_synced);
     const giveaway = await one(reopened, "SELECT next_notice_at > now() AS scheduled FROM giveaways WHERE id = 'restart-giveaway'");
     assert.equal(giveaway.scheduled, true);
   } finally {
@@ -66,7 +79,7 @@ test('the hosted database preserves records and unpaid balances after a restart'
 
 test('slash commands serialize and register the specified command paths', () => {
   const byName = new Map(commands().map((command) => [command.name, command]));
-  assert.equal(byName.size, 8);
+  assert.equal(byName.size, 10);
   assert(byName.has('logorder'));
   assert(byName.get('view').options.some(({ name }) => name === 'payout'));
   assert(byName.get('giveaway').options.some(({ name }) => name === 'proof'));
@@ -227,4 +240,224 @@ test('giveaways draw once, persist 24-hour notices, send proof, and close the pr
   assert(final.closed_at);
   assert.equal(final.proof_bytes, null);
   assert.equal(final.next_notice_at, null);
+});
+
+const ITEM = 'skeleton_spawner';
+const TEST_CHANNEL = '100000000000000010';
+const TEST_MESSAGE = '100000000000000011';
+const optionValues = (values) => ({
+  getString: (name) => values[name] ?? null,
+  getInteger: (name) => values[name] ?? null,
+  getUser: (name) => values[name] ?? null,
+  getChannel: (name) => values[name] ?? null,
+  getSubcommand: () => values.command,
+});
+
+function ticketsContext(db, applicant = fakeMember(WINNER, [])) {
+  const roleStaff = { ...fakeMember(OWNER, []), permissions: new PermissionsBitField(PermissionFlagsBits.Administrator) };
+  const botPermissions = new PermissionsBitField([
+    PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels,
+  ]);
+  const messages = [];
+  const overwrites = [];
+  const created = [];
+  const cache = new Collection();
+  const client = { user: { id: 'bot' } };
+  const category = { id: 'category', permissionsFor: () => botPermissions };
+  const guild = {
+    id: GUILD, ownerId: OWNER,
+    members: {
+      fetchMe: async () => ({ permissions: botPermissions }),
+      fetch: async () => applicant,
+    },
+    channels: {
+      cache,
+      fetch: async (id) => cache.get(id) ?? category,
+      create: async (options) => {
+        created.push(options);
+        const id = 'ticket-' + created.length;
+        const ticket = {
+          id, type: ChannelType.GuildText, parentId: options.parent, topic: options.topic,
+          permissionsFor: () => botPermissions,
+          send: async (payload) => {
+            messages.push(payload);
+            return { id: 'msg-' + id };
+          },
+          messages: { edit: async (messageId, payload) => {
+            messages.push(payload);
+            return { id: messageId };
+          } },
+          permissionOverwrites: {
+            set: async (values) => overwrites.push(values),
+            edit: async (target, values) => overwrites.push({ target, values }),
+          },
+        };
+        cache.set(id, ticket);
+        return ticket;
+      },
+    },
+  };
+  return {
+    ctx: { db, guild, client, config: { ...config, products: DEFAULT_PRODUCTS }, actor: applicant },
+    roleStaff, messages, overwrites, created,
+  };
+}
+
+test('migration upgrades old applications and balances in place, and can run twice', async (t) => {
+  const db = await openEmbeddedDatabase();
+  t.after(() => db.end());
+  const previous = await readFile(new URL('../src/schema.sql', import.meta.url), 'utf8');
+  await db.exec(previous);
+  await db.exec("CREATE UNIQUE INDEX one_pending_staff_application ON staff_applications (user_id, track) WHERE state = 'pending'");
+  await db.query("INSERT INTO cow_server (guild_id) VALUES ($1)", [GUILD]);
+  await db.query("INSERT INTO staff_applications (id, user_id, track, experience) VALUES ('old', $1, 'builder', 'Original')", [WINNER]);
+  await db.query(`INSERT INTO build_orders
+    (id,builder_id,title,state,revenue,expenses,rate,builder_payout,log_interaction_id,completed_at)
+    VALUES ('legacy-order',$1,'Existing build','complete',100,0,75,75,'legacy-interaction',now())`, [BUILDER]);
+  await migrate(db, GUILD);
+  await migrate(db, GUILD);
+  const old = await one(db, "SELECT answers, experience, ticket_version FROM staff_applications WHERE id = 'old'");
+  assert.equal(old.answers, null);
+  assert.equal(old.experience, 'Original');
+  assert.equal(old.ticket_version, 0);
+  assert.equal(BigInt((await workerLedger(db, BUILDER)).totals.pending), 75n);
+  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM cow_schema_migrations')).count), 1);
+});
+
+test('applications show all answers privately and concurrent duplicate or review actions cannot win twice', async (t) => {
+  const db = await database(t);
+  const { ctx, roleStaff, messages, overwrites, created } = ticketsContext(db);
+  const answers = optionValues({
+    team: 'builder', ign: 'MCBuilder', age: 18, timezone: 'Europe/Paris', availability: 'Evenings',
+    experience: 'Four years', position: 'Builder', motivation: 'I enjoy building', 'previous-work': 'Portfolio examples',
+  });
+  const a = apply(ctx, { id: '100000000000000012', options: answers });
+  const b = apply(ctx, { id: '100000000000000013', options: answers });
+  const submissions = await Promise.allSettled([a, b]);
+  assert.equal(submissions.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.match(submissions.find((result) => result.status === 'rejected').reason.message, /already have an active/);
+  assert.equal(created.length, 1);
+  const permitted = created[0].permissionOverwrites;
+  assert.deepEqual(permitted.map(({ id }) => id), [GUILD, 'bot', WINNER, 'manager']);
+  assert.deepEqual(permitted[0].deny, [PermissionFlagsBits.ViewChannel]);
+  assert.equal(messages[0].embeds[0].toJSON().fields.length, 8);
+  assert.equal(messages[0].components[0].toJSON().components.length, 3);
+
+  const row = await one(db, 'SELECT id, ticket_id, answers FROM staff_applications');
+  assert.equal(row.answers.ign, 'MCBuilder');
+  await assert.rejects(reviewApplication(ctx, row.id, 'deny', row.ticket_id), /Only the Owner and Manager/);
+  const staff = { ...ctx, actor: roleStaff };
+  const reviews = await Promise.allSettled([
+    reviewApplication(staff, row.id, 'deny', row.ticket_id),
+    reviewApplication(staff, row.id, 'close', row.ticket_id),
+  ]);
+  assert.equal(reviews.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal(messages.at(-1).components.length, 0);
+  assert.equal(overwrites.at(-1).values.SendMessages, false);
+  await saveApplication(ctx, '100000000000000014', { track: 'builder', experience: 'New attempt', answers: row.answers });
+  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM staff_applications')).count), 2);
+});
+
+test('payout history combines build and manual earnings, protects other workers and locks paid rows', async (t) => {
+  const db = await database(t);
+  const { ctx, roleStaff } = ticketsContext(db, fakeMember(BUILDER, ['test']));
+  await logOrder(ctx, { requestId: 'old-order', title: 'Build', paid: 100n, expenses: 0n });
+  await addPayout(db, { id: 'manual', workerId: BUILDER, value: 500000n, description: 'Support work', actorId: OWNER });
+  await addPayout(db, { id: 'other', workerId: WINNER, value: 7n, description: 'Other worker', actorId: OWNER });
+  await editPayout(db, { id: 'old-order', value: 90n, description: null, actorId: OWNER });
+  await editPayout(db, { id: 'manual', value: 450000n, description: 'Support shift', actorId: OWNER });
+  const receipts = await Promise.all([recordPayout(db, 'manual', OWNER), recordPayout(db, 'manual', OWNER)]);
+  assert.deepEqual(receipts.map(({ alreadyPaid }) => alreadyPaid).sort(), [false, true]);
+  await assert.rejects(editPayout(db, { id: 'manual', value: 1n, description: null, actorId: OWNER }), /locked/);
+  const ledger = await workerLedger(db, BUILDER);
+  assert.equal(BigInt(ledger.totals.pending), 90n);
+  assert.equal(BigInt(ledger.totals.paid), 450000n);
+  assert.equal(BigInt((await payoutTotals(db, BUILDER)).profit), 10n);
+  assert.deepEqual((await workerLedger(db, BUILDER, 'paid')).rows.map(({ id }) => id), ['manual']);
+  assert(ledger.rows.every(({ id }) => id !== 'other'));
+  await assert.rejects(payoutCommand(ctx, { options: optionValues({ command: 'view', worker: fakeMember(WINNER, []) }) }),
+    /Only the Owner and Manager/);
+  await db.query('UPDATE cow_server SET payout_channel_id = $1', [TEST_CHANNEL]);
+  const privateView = await payoutCommand(ctx, { channelId: TEST_CHANNEL, options: optionValues({ command: 'mine' }) });
+  assert.match(JSON.stringify(privateView.embeds[0].toJSON()), /450,000/);
+  await assert.rejects(payoutCommand(ctx, { channelId: 'other-channel', options: optionValues({ command: 'mine' }) }),
+    /Use \/payout mine/);
+  assert((await payoutCommand({ ...ctx, actor: roleStaff }, {
+    options: optionValues({ command: 'view', worker: fakeMember(WINNER, []) }),
+  })).embeds.length);
+});
+
+test('administrator price edits preserve the other price and replace the same message text and buttons', async (t) => {
+  const db = await database(t);
+  const { ctx, roleStaff } = ticketsContext(db);
+  const updates = [];
+  const msg = {
+    id: TEST_MESSAGE, author: { id: 'bot' }, webhookId: null,
+    attachments: new Collection([
+      ['original', { id: 'original', name: 'old.png', contentType: 'image/png' }],
+      ['keep', { id: 'keep', name: 'price-terms.txt', contentType: 'text/plain' }],
+    ]),
+    edit: async (payload) => updates.push(payload),
+  };
+  const fetchTicket = ctx.guild.channels.fetch;
+  ctx.guild.channels.fetch = async (id) => id === TEST_CHANNEL
+    ? { isTextBased: () => true, messages: { fetch: async () => msg } } : fetchTicket(id);
+  const admin = { ...ctx, actor: roleStaff };
+  const options = (values) => ({ channelId: TEST_CHANNEL, options: optionValues({ item: ITEM, ...values }) });
+  await assert.rejects(setPrice(ctx, options({ buy: '16m' })), /Only Discord administrators/);
+  await assert.rejects(setPrice(admin, options({ buy: '-16m' })), /whole amount/);
+  await assert.rejects(setPrice(admin, options({ buy: 'invalid' })), /whole amount/);
+  await setPrice(admin, options({ buy: '16m', sell: '18m' }));
+  msg.author.id = 'someone-else';
+  await assert.rejects(bindAdvertisement(admin, options({ message: TEST_MESSAGE })), /edit its own posts/);
+  msg.author.id = 'bot';
+  await bindAdvertisement(admin, options({ message: TEST_MESSAGE }));
+  assert.match(updates[0].content, /We pay 16m/);
+  assert.deepEqual(updates[0].attachments, [{ id: 'keep' }]);
+  assert.deepEqual(updates[0].components[0].toJSON().components.map(({ label }) => label), ['Buy', 'Sell']);
+  await Promise.all([
+    savePrices(db, ITEM, { buy: 500000n, sell: null }, OWNER),
+    savePrices(db, ITEM, { buy: null, sell: 1200000000n }, OWNER),
+  ]);
+  await syncAdvertisement(ctx, ITEM);
+  const product = await one(db, 'SELECT * FROM product_prices');
+  assert.equal(product.message_id, TEST_MESSAGE);
+  assert.equal(BigInt(product.buy_price), 500000n);
+  assert.equal(BigInt(product.sell_price), 1200000000n);
+  assert.match(updates.at(-1).content, /You pay 1\.2b/);
+  assert.equal(priceText(500000n), '500k');
+  assert.equal(priceText(1500001n), '1,500,001');
+});
+
+test('trade buttons open one private ticket with the advertised price and reject stale buttons', async (t) => {
+  const db = await database(t);
+  const { ctx, created, messages } = ticketsContext(db);
+  await db.query(`INSERT INTO product_prices (item_key, buy_price, sell_price, channel_id, message_id,
+    revision, display_revision, display_buy, display_sell) VALUES ($1, 16, 18, $2, $3, 5, 5, 16, 18)`,
+  [ITEM, TEST_CHANNEL, TEST_MESSAGE]);
+  const buy = {
+    id: '100000000000000020', channelId: TEST_CHANNEL, message: { id: TEST_MESSAGE },
+    customId: 'trade:buy:' + ITEM + ':5',
+  };
+  await Promise.all([
+    tradeButton(ctx, buy),
+    tradeButton(ctx, { ...buy, id: '100000000000000021' }),
+  ]);
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0].permissionOverwrites.map(({ id }) => id), [GUILD, 'bot', WINNER, 'manager']);
+  assert.match(messages[0].embeds[0].toJSON().fields[0].value, /18 per item/);
+  const stored = await one(db, 'SELECT * FROM trade_tickets');
+  assert.equal(BigInt(stored.unit_price), 18n);
+  await assert.rejects(saveTrade(db, {
+    id: '100000000000000022', item: ITEM, userId: WINNER, side: 'sell',
+    revision: 4, channelId: TEST_CHANNEL, messageId: TEST_MESSAGE,
+  }), /current button/);
+  const sale = await saveTrade(db, {
+    id: '100000000000000023', item: ITEM, userId: WINNER, side: 'sell',
+    revision: 5, channelId: TEST_CHANNEL, messageId: TEST_MESSAGE,
+  });
+  assert.equal(BigInt(sale.unit_price), 16n);
+  await tradeButton(ctx, { channelId: stored.ticket_id, customId: 'trade:close:' + stored.id });
+  assert.equal(messages.at(-1).components.length, 0);
 });

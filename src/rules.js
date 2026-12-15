@@ -19,6 +19,7 @@ export const MANAGEMENT = [
 export const RANKS = { builder: BUILDERS, management: MANAGEMENT };
 export const LEVEL = { trialHelper: 0, helper: 1, jrMod: 2, mod: 3, admin: 6, manager: 8, owner: 9 };
 export const TRACKS = [{ name: 'Builders', value: 'builder' }, { name: 'Management', value: 'management' }];
+export const DEFAULT_PRODUCTS = { skeleton_spawner: 'Skeleton Spawners' };
 export const MAX_PROOF = 8 * 1024 * 1024;
 
 export class UserError extends Error {}
