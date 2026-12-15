@@ -3,8 +3,6 @@ import { ChannelType, PermissionFlagsBits } from 'discord.js';
 
 const read = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
 const post = [...read, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles];
-const disabled = { SendMessages: false, SendMessagesInThreads: false, CreatePublicThreads: false,
-  CreatePrivateThreads: false, AddReactions: false };
 
 export async function findOrCreateTicket(ctx, { id, ticketId, categoryId, name, topic, userId, staffRoles, closed }) {
   const { guild, client } = ctx;
@@ -52,11 +50,12 @@ export async function showTicketMessage(ticket, id, messageId, payload) {
   return ticket.send({ ...safe, nonce, enforceNonce: true });
 }
 
-export async function makeTicketReadOnly(ctx, ticket, userId) {
-  const rights = ticket.permissionsFor(await ctx.guild.members.fetchMe());
-  const toDeny = Object.fromEntries(Object.entries(disabled)
-    .filter(([name]) => rights?.has(PermissionFlagsBits[name])));
-  if (rights?.has(PermissionFlagsBits.SendMessages)) {
-    await ticket.permissionOverwrites.edit(userId, toDeny, { type: 1, reason: 'The Cow closed this ticket' });
+export async function deleteTicket(ticket, topic) {
+  if (!ticket) return;
+  if (ticket.type !== ChannelType.GuildText || ticket.topic !== topic) {
+    throw new Error('Ticket channel does not match the stored ticket.');
   }
+  await ticket.delete('The Cow closed this ticket').catch((error) => {
+    if (error.code !== 10003) throw error;
+  });
 }

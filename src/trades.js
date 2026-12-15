@@ -2,7 +2,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'disc
 import { audit, one, transaction } from './database.js';
 import { ensure, isId } from './rules.js';
 import { priceText } from './products.js';
-import { findOrCreateTicket, makeTicketReadOnly, showTicketMessage } from './tickets.js';
+import { deleteTicket, findOrCreateTicket, showTicketMessage } from './tickets.js';
 
 const syncing = new Set();
 
@@ -39,7 +39,7 @@ function messageFor(row, name) {
     .addFields({ name: 'Price at opening', value: priceText(row.unit_price) + ' per item' })
     .setFooter({ text: 'Trade ' + row.id }).setTimestamp(new Date(row.created_at));
   if (!row.closed_at) embed.addFields({ name: 'Next step', value: 'Tell staff how many spawners you want to trade.' });
-  const button = new ButtonBuilder().setCustomId('trade:close:' + row.id).setLabel('Close ticket').setStyle(ButtonStyle.Secondary);
+  const button = new ButtonBuilder().setCustomId('trade:close:' + row.id).setLabel('Close and delete ticket').setStyle(ButtonStyle.Danger);
   return { embeds: [embed], components: row.closed_at ? [] : [new ActionRowBuilder().addComponents(button)] };
 }
 
@@ -50,18 +50,22 @@ export async function syncTradeTicket(ctx, id) {
   try {
     let row = await one(db, 'SELECT * FROM trade_tickets WHERE id = $1', [id]);
     if (!row || row.ticket_synced >= row.ticket_version) return row?.ticket_id ?? null;
+    const topic = 'The Cow trade ' + id;
     const ticket = await findOrCreateTicket(ctx, {
       id, ticketId: row.ticket_id, categoryId: config.tradeCategoryId ?? config.giveawayCategoryId,
-      name: row.side + '-' + row.item_key.replaceAll('_', '-'), topic: 'The Cow trade ' + id,
+      name: row.side + '-' + row.item_key.replaceAll('_', '-'), topic,
       userId: row.user_id, staffRoles: staffRoles(config), closed: Boolean(row.closed_at),
     });
     if (ticket) {
       await db.query('UPDATE trade_tickets SET ticket_id = $1 WHERE id = $2', [ticket.id, id]);
       row = await one(db, 'SELECT * FROM trade_tickets WHERE id = $1', [id]);
-      const message = await showTicketMessage(ticket, id, row.message_id,
-        messageFor(row, config.products[row.item_key] ?? row.item_key));
-      await db.query('UPDATE trade_tickets SET message_id = $1 WHERE id = $2', [message.id, id]);
-      if (row.closed_at) await makeTicketReadOnly(ctx, ticket, row.user_id);
+      if (row.closed_at) {
+        await deleteTicket(ticket, topic);
+      } else {
+        const message = await showTicketMessage(ticket, id, row.message_id,
+          messageFor(row, config.products[row.item_key] ?? row.item_key));
+        await db.query('UPDATE trade_tickets SET message_id = $1 WHERE id = $2', [message.id, id]);
+      }
     }
     await db.query('UPDATE trade_tickets SET ticket_synced = GREATEST(ticket_synced, $1) WHERE id = $2',
       [row.ticket_version, id]);

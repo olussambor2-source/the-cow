@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import { audit, one, transaction } from './database.js';
 import { RANKS, ensure, isId, rankOf } from './rules.js';
 import { lockStaff, requireLeadership, requireLowerStaff, syncStaffRole } from './staff.js';
-import { findOrCreateTicket, makeTicketReadOnly, showTicketMessage } from './tickets.js';
+import { deleteTicket, findOrCreateTicket, showTicketMessage } from './tickets.js';
 
 const syncing = new Set();
+const notifying = new Set();
 const replies = { accept: 'approved', deny: 'rejected', close: 'closed' };
 
 function answer(options, key, label, min = 1) {
@@ -13,11 +15,13 @@ function answer(options, key, label, min = 1) {
   return value;
 }
 
-export function readApplication(options) {
-  const ign = answer(options, 'ign', 'Minecraft IGN', 3);
+export function validateIgn(ign) {
   ensure(/^\.?[A-Za-z0-9_][A-Za-z0-9_ ]{1,29}[A-Za-z0-9_]$/.test(ign),
     'Enter a Minecraft IGN using letters, numbers, underscores, or spaces in a Bedrock name.');
-  const timezone = answer(options, 'timezone', 'timezone');
+  return ign;
+}
+
+export function validateTimezone(timezone) {
   const offset = /^UTC[+-](\d{1,2})(?::([0-5]\d))?$/i.exec(timezone);
   const timezoneInvalid = 'Enter a timezone such as Europe/Paris or UTC+2.';
   if (offset) {
@@ -31,13 +35,22 @@ export function readApplication(options) {
       ensure(false, timezoneInvalid);
     }
   }
-  const age = options.getInteger('age', true);
+  return timezone;
+}
+
+export function validateAge(age) {
   ensure(Number.isInteger(age) && age >= 1 && age <= 120, 'Enter your age as a whole number between 1 and 120.');
+  return age;
+}
+
+export function readApplication(options) {
   return {
     track: options.getString('team', true),
     experience: answer(options, 'experience', 'experience description', 5),
     answers: {
-      ign, age, timezone,
+      ign: validateIgn(answer(options, 'ign', 'Minecraft IGN', 3)),
+      age: validateAge(options.getInteger('age', true)),
+      timezone: validateTimezone(answer(options, 'timezone', 'timezone')),
       availability: answer(options, 'availability', 'availability'),
       position: answer(options, 'position', 'desired position'),
       motivation: answer(options, 'motivation', 'motivation', 5),
@@ -47,27 +60,29 @@ export function readApplication(options) {
 }
 
 export async function saveApplication(ctx, id, { track, experience, answers }) {
-  const { db, config, actor } = ctx;
+  return transaction(ctx.db, (tx) => insertApplication(tx, ctx, id, { track, experience, answers }, true));
+}
+
+export async function insertApplication(tx, { config, actor }, id, { track, experience, answers }, openTicket) {
   ensure(rankOf(actor, config, track) < 0, 'You already have a role on this team.');
-  const result = await transaction(db, async (tx) => {
-    const row = await lockStaff(tx, actor, config, track);
-    ensure(!row || row.role_synced, 'Your team role is being assigned.');
-    return one(tx, `INSERT INTO staff_applications (id, user_id, track, experience, answers, ticket_version)
-      VALUES ($1, $2, $3, $4, $5, 1)
-      ON CONFLICT (user_id, track) WHERE state = 'pending' AND closed_at IS NULL
-      DO NOTHING RETURNING id`, [id, actor.id, track, experience, JSON.stringify(answers)]);
-  });
+  const record = await lockStaff(tx, actor, config, track);
+  ensure(!record || record.role_synced, 'Your team role is being assigned.');
+  const result = await one(tx, `INSERT INTO staff_applications (id, user_id, track, experience, answers, ticket_version)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (user_id, track) WHERE state = 'pending' AND closed_at IS NULL
+    DO NOTHING RETURNING id`, [id, actor.id, track, experience, JSON.stringify(answers), openTicket ? 1 : 0]);
   ensure(result, 'You already have an active application for this team.');
   return result;
 }
 
-const active = (row) => row?.state === 'pending' && !row.closed_at;
+export const activeApplication = (row) => row?.state === 'pending' && !row.closed_at;
+const active = activeApplication;
 const status = (row) => active(row) ? 'Pending review' : { approved: 'Accepted', rejected: 'Denied', pending: 'Closed' }[row.state];
 
 export function applicationEmbed(row) {
   const a = row.answers;
   const embed = new EmbedBuilder().setColor(active(row) ? 0x167d82 : 0x546071)
-    .setTitle(row.track === 'builder' ? 'Builder application' : 'Management application')
+    .setTitle(row.track === 'builder' ? 'Builder application' : 'Helper application')
     .setDescription('<@' + row.user_id + '> · **' + status(row) + '**')
     .setFooter({ text: 'Application ' + row.id }).setTimestamp(new Date(row.submitted_at));
   if (a) {
@@ -78,8 +93,11 @@ export function applicationEmbed(row) {
       { name: 'Desired position', value: a.position, inline: true },
       { name: 'Availability', value: a.availability },
       { name: 'Motivation', value: a.motivation },
-      { name: 'Previous work', value: a.previousWork || 'None provided' },
     );
+    if (row.track === 'builder' || a.previousWork) embed.addFields({ name: 'Previous work', value: a.previousWork || 'None provided' });
+    if (a.vouches !== undefined) embed.addFields({ name: 'Vouches', value: String(a.vouches), inline: true });
+    if (a.scenario) embed.addFields({ name: 'Moderation scenario', value: a.scenario });
+    if (a.farm) embed.addFields({ name: 'Moss farm', value: a.farm });
   }
   for (let i = 0; i < row.experience.length; i += 1000) {
     embed.addFields({ name: i ? 'Experience continued' : 'Experience', value: row.experience.slice(i, i + 1000) });
@@ -91,8 +109,8 @@ export function applicationEmbed(row) {
 function applicationButtons(id) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('app:accept:' + id).setLabel('Accept').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('app:deny:' + id).setLabel('Deny').setStyle(ButtonStyle.Danger),
-    new ButtonBuilder().setCustomId('app:close:' + id).setLabel('Close').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('app:deny:' + id).setLabel('Reject').setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId('app:close:' + id).setLabel('Close and delete').setStyle(ButtonStyle.Secondary),
   );
 }
 
@@ -103,24 +121,28 @@ export async function syncApplicationTicket(ctx, id) {
   try {
     let row = await one(db, 'SELECT * FROM staff_applications WHERE id = $1', [id]);
     if (!row || row.ticket_synced >= row.ticket_version) return row?.ticket_id ?? null;
+    const topic = 'The Cow application ' + id;
     const ticket = await findOrCreateTicket(ctx, {
       id, ticketId: row.ticket_id, categoryId: config.applicationCategoryId ?? config.giveawayCategoryId,
-      name: 'application', topic: 'The Cow application ' + id,
+      name: 'application', topic,
       userId: row.user_id, staffRoles: [config.managerRoleId], closed: !active(row),
     });
     if (ticket) {
       // Save the channel before sending so a restart can resume delivery without opening a second ticket.
       await db.query('UPDATE staff_applications SET ticket_id = $1 WHERE id = $2', [ticket.id, id]);
       row = await one(db, 'SELECT * FROM staff_applications WHERE id = $1', [id]);
-      const message = await showTicketMessage(ticket, id, row.ticket_message_id, {
-        embeds: [applicationEmbed(row)], components: active(row) ? [applicationButtons(id)] : [],
-      });
-      await db.query('UPDATE staff_applications SET ticket_message_id = $1 WHERE id = $2', [message.id, id]);
-      if (!active(row)) await makeTicketReadOnly(ctx, ticket, row.user_id);
+      if (!active(row)) {
+        await deleteTicket(ticket, topic);
+      } else {
+        const message = await showTicketMessage(ticket, id, row.ticket_message_id, {
+          embeds: [applicationEmbed(row)], components: [applicationButtons(id)],
+        });
+        await db.query('UPDATE staff_applications SET ticket_message_id = $1 WHERE id = $2', [message.id, id]);
+      }
     }
     await db.query('UPDATE staff_applications SET ticket_synced = GREATEST(ticket_synced, $1) WHERE id = $2',
       [row.ticket_version, id]);
-    return ticket?.id ?? null;
+    return active(row) ? ticket?.id ?? null : null;
   } catch (error) {
     await db.query("UPDATE staff_applications SET next_ticket_retry = now() + interval '2 minutes' WHERE id = $1", [id]);
     console.warn('Application ticket sync will retry', { id, code: error.code ?? error.name });
@@ -135,6 +157,40 @@ export async function runApplicationTickets(ctx) {
     WHERE ticket_synced < ticket_version AND next_ticket_retry <= now()
     ORDER BY next_ticket_retry, id LIMIT 5`);
   for (const { id } of rows) await syncApplicationTicket(ctx, id);
+  const notices = await ctx.db.query(`SELECT id FROM staff_applications
+    WHERE rejection_notice_result IS NULL AND rejection_notice_at <= now() ORDER BY rejection_notice_at, id LIMIT 5`);
+  for (const { id } of notices.rows) await notifyRejection(ctx, id);
+}
+
+async function notifyRejection(ctx, id) {
+  if (notifying.has(id)) return null;
+  notifying.add(id);
+  try {
+    const row = await one(ctx.db, `SELECT user_id, track FROM staff_applications
+      WHERE id = $1 AND rejection_notice_result IS NULL AND rejection_notice_at IS NOT NULL`, [id]);
+    if (!row) return null;
+    const role = row.track === 'builder' ? 'Builder' : 'Helper';
+    const nonce = createHash('sha256').update('cow-application-rejected:' + id).digest('hex').slice(0, 24);
+    let result = 'sent';
+    try {
+      const applicant = await ctx.client.users.fetch(row.user_id);
+      await applicant.send({
+        content: 'Thanks for applying for **' + role + '** in **' + ctx.guild.name + '**. Your application was reviewed and rejected.',
+        allowedMentions: { parse: [] }, nonce, enforceNonce: true,
+      });
+    } catch (error) {
+      if (![50007, 10013].includes(error.code)) throw error;
+      result = 'blocked';
+    }
+    await ctx.db.query('UPDATE staff_applications SET rejection_notice_result = $1 WHERE id = $2', [result, id]);
+    return result;
+  } catch (error) {
+    await ctx.db.query("UPDATE staff_applications SET rejection_notice_at = now() + interval '2 minutes' WHERE id = $1", [id]);
+    console.warn('Application rejection notice will retry', { id, code: error.code ?? error.name });
+    return null;
+  } finally {
+    notifying.delete(id);
+  }
 }
 
 export async function apply(ctx, interaction) {
@@ -169,13 +225,19 @@ export async function reviewApplication(ctx, id, action, ticketId = null) {
     }
     const state = action === 'close' ? 'pending' : replies[action];
     await tx.query(`UPDATE staff_applications SET state = $1, reviewed_by = $2, reviewed_at = now(), closed_at = now(),
+      rejection_notice_at = CASE WHEN $1 = 'rejected' THEN now() END,
       ticket_version = CASE WHEN ticket_version > 0 THEN ticket_version + 1 ELSE 0 END,
       next_ticket_retry = now() WHERE id = $3`, [state, actor.id, id]);
     await audit(tx, actor.id, 'application_' + replies[action], id, { userId: row.user_id, track: row.track });
     return row;
   });
   await syncApplicationTicket(ctx, id);
-  if (action !== 'accept') return (action === 'deny' ? 'Denied' : 'Closed') + ' application `' + id + '`.';
+  if (action === 'close') return 'Application closed.';
+  if (action === 'deny') {
+    const notice = await notifyRejection(ctx, id);
+    return 'Rejected <@' + app.user_id + '>.' + (notice === 'sent' ? ' The Cow DMed the applicant.'
+      : notice === 'blocked' ? ' Discord blocked the rejection DM.' : ' The rejection DM is queued.');
+  }
   const synced = await syncStaffRole(ctx, app.user_id, app.track);
   return 'Accepted <@' + app.user_id + '> as **' + RANKS[app.track][0].name + '**.' +
     (synced ? '' : ' Discord role assignment is queued.');

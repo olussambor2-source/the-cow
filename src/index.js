@@ -1,21 +1,25 @@
-import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags, Options } from 'discord.js';
+import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags, Options, Partials } from 'discord.js';
 import { apply, applicationButton, applicationStaffCommand, isApplicationStaffCommand, runApplicationTickets } from './applications.js';
 import { commands } from './commands.js';
 import { loadConfig, verifyGuild } from './config.js';
 import { connect, migrate } from './database.js';
-import { enterGiveaway, giveawayCommand, runGiveaways } from './giveaways.js';
+import { acknowledgeGiveawayProof, enterGiveaway, giveawayCommand, runGiveaways } from './giveaways.js';
 import { modCommand } from './moderation.js';
 import { logOrderCommand, orderCommand, runBuilderNotices, viewPayoutCommand } from './orders.js';
 import { payoutCommand } from './payouts.js';
 import { priceAdCommand, runPriceAds, setPrice } from './products.js';
+import { applicationReply, recruitmentButton, recruitmentStaffCommand, setupApplicationReview, welcomePanel } from './recruitment.js';
 import { tradeButton, runTradeTickets } from './trades.js';
 import { UserError } from './rules.js';
 import { runRoleSync, staff } from './staff.js';
 
 const handlers = {
-  apply,
-  staff: (ctx, interaction) => isApplicationStaffCommand(interaction.options.getSubcommand())
-    ? applicationStaffCommand(ctx, interaction) : staff(ctx, interaction),
+  apply: (ctx, interaction) => interaction.options.getString('team') ? apply(ctx, interaction) : welcomePanel(),
+  staff: (ctx, interaction) => {
+    const sub = interaction.options.getSubcommand();
+    if (sub === 'application-panel' || sub === 'review-setup') return recruitmentStaffCommand(ctx, interaction);
+    return isApplicationStaffCommand(sub) ? applicationStaffCommand(ctx, interaction) : staff(ctx, interaction);
+  },
   mod: modCommand,
   order: orderCommand,
   logorder: logOrderCommand,
@@ -25,14 +29,15 @@ const handlers = {
   setprice: setPrice,
   pricead: priceAdCommand,
 };
-const buttons = { app: applicationButton, trade: tradeButton };
+const buttons = { app: applicationButton, trade: tradeButton, recruit: recruitmentButton, gwproof: acknowledgeGiveawayProof };
 const allowedMentions = { parse: [] };
 
 async function main() {
   const config = loadConfig();
   const db = await connect(config);
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
+    partials: [Partials.Channel],
     allowedMentions,
     makeCache: Options.cacheWithLimits({
       ...Options.DefaultMakeCacheSettings,
@@ -65,14 +70,21 @@ async function main() {
     const guild = await client.guilds.fetch(config.guildId);
     await verifyGuild(guild, config, ChannelType.GuildCategory);
     const context = { client, guild, db, config };
+    client.on(Events.MessageCreate, (message) => {
+      if (!closing && message.channel.type === ChannelType.DM && !message.author.bot) {
+        void applicationReply(context, message);
+      }
+    });
     client.on(Events.InteractionCreate, async (interaction) => {
       if (closing || interaction.guildId !== config.guildId) return;
       const isEntry = interaction.isButton() && interaction.customId.startsWith('gw:');
       const button = interaction.isButton() ? interaction.customId.split(':', 1)[0] : null;
       const buttonHandler = Object.hasOwn(buttons, button) ? buttons[button] : null;
       if (!isEntry && !buttonHandler && (!interaction.isChatInputCommand() || !Object.hasOwn(handlers, interaction.commandName))) return;
+      const updateReview = button === 'recruit' && /^recruit:(accept|deny|interview|next):/.test(interaction.customId);
       try {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (updateReview) await interaction.deferUpdate();
+        else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         let content;
         if (isEntry) {
           const entered = await enterGiveaway(db, interaction.customId.slice(3), interaction.user.id);
@@ -91,11 +103,20 @@ async function main() {
         }
         const content = expected ? error.message
           : 'The Cow could not finish that action. Check the target, bot permissions, and deployment logs.';
-        if (interaction.deferred) await interaction.editReply({ content, allowedMentions }).catch(() => {});
+        if (interaction.deferred && updateReview) {
+          await interaction.followUp({ content, allowedMentions, flags: MessageFlags.Ephemeral }).catch(() => {});
+        } else if (interaction.deferred) await interaction.editReply({ content, allowedMentions }).catch(() => {});
       }
     });
     const registered = commands(config.products);
     await guild.commands.set(registered);
+    try {
+      const reviewChannelId = await setupApplicationReview(context);
+      if (reviewChannelId) console.log('Staff application review panel is ready.');
+    } catch (error) {
+      console.warn('Staff review setup needs attention. Use /staff review-setup after checking channel permissions.',
+        { code: error.code ?? error.name });
+    }
 
     function tick() {
       if (currentTick || closing || !client.isReady()) return;

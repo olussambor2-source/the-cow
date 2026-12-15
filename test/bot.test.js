@@ -7,10 +7,11 @@ import { ChannelType, Collection, PermissionFlagsBits, PermissionsBitField } fro
 import { apply, readApplication, reviewApplication, saveApplication } from '../src/applications.js';
 import { commands } from '../src/commands.js';
 import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js';
-import { advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
+import { acknowledgeGiveawayProof, advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
 import { bookOrder, logOrder, markPaid, payoutTotals, runBuilderNotices } from '../src/orders.js';
 import { addPayout, editPayout, payoutCommand, recordPayout, workerLedger } from '../src/payouts.js';
 import { bindAdvertisement, priceAdCommand, priceText, savePrices, setPrice, syncAdvertisement } from '../src/products.js';
+import { applicationReply, beginApplication, recruitmentButton, setupApplicationReview, welcomePanel } from '../src/recruitment.js';
 import { saveTrade, tradeButton } from '../src/trades.js';
 import { amount, cut, DAY, DEFAULT_PRODUCTS, LEVEL, promotionDate, timeoutLimit } from '../src/rules.js';
 import { requireLeadership, requireLowerStaff } from '../src/staff.js';
@@ -190,12 +191,9 @@ test('giveaways draw once, persist 24-hour notices, send proof, and close the pr
   ]);
   const ticket = {
     permissionsFor: () => permissions,
-    id: 'ticket',
+    id: 'ticket', type: ChannelType.GuildText, topic: 'The Cow giveaway gw',
     send: async (body) => messages.push({ to: 'ticket', body }),
-    setName: async (name) => closed.push(name),
-    permissionOverwrites: { create: async (id, permissions) => {
-      edits.push({ id, permissions });
-    } },
+    delete: async () => closed.push('ticket'),
   };
   const publicChannel = { messages: { edit: async (id, body) => edits.push({ id, body }) } };
   const ctx = {
@@ -233,8 +231,7 @@ test('giveaways draw once, persist 24-hour notices, send proof, and close the pr
   await advanceGiveaway(ctx, 'gw');
   await runGiveaways({ ...ctx });
   assert.equal(messages.filter(({ to }) => to === HOST).length, 2);
-  assert.deepEqual(closed, ['closed-giveaway-gw']);
-  assert.equal(edits.filter(({ permissions }) => permissions?.SendMessages === false).length, 2);
+  assert.deepEqual(closed, ['ticket']);
   assert.equal(messages.filter(({ to, body }) => to === WINNER && body.files[0].name === 'proof.png').length, 1);
   const final = await one(db, "SELECT closed_at, proof_bytes, next_notice_at FROM giveaways WHERE id = 'gw'");
   assert(final.closed_at);
@@ -260,13 +257,15 @@ function ticketsContext(db, applicant = fakeMember(WINNER, [])) {
     PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels,
   ]);
   const messages = [];
+  const deleted = [];
+  const dms = [];
   const overwrites = [];
   const created = [];
   const cache = new Collection();
-  const client = { user: { id: 'bot' } };
+  const client = { user: { id: 'bot' }, users: { fetch: async (id) => ({ send: async (payload) => dms.push({ id, payload }) }) } };
   const category = { id: 'category', permissionsFor: () => botPermissions };
   const guild = {
-    id: GUILD, ownerId: OWNER,
+    id: GUILD, name: 'MOO', ownerId: OWNER,
     members: {
       fetchMe: async () => ({ permissions: botPermissions }),
       fetch: async () => applicant,
@@ -279,6 +278,7 @@ function ticketsContext(db, applicant = fakeMember(WINNER, [])) {
         const id = 'ticket-' + created.length;
         const ticket = {
           id, type: ChannelType.GuildText, parentId: options.parent, topic: options.topic,
+          delete: async () => { deleted.push(id); cache.delete(id); },
           permissionsFor: () => botPermissions,
           send: async (payload) => {
             messages.push(payload);
@@ -300,7 +300,7 @@ function ticketsContext(db, applicant = fakeMember(WINNER, [])) {
   };
   return {
     ctx: { db, guild, client, config: { ...config, products: DEFAULT_PRODUCTS }, actor: applicant },
-    roleStaff, messages, overwrites, created,
+    roleStaff, messages, overwrites, created, deleted, dms,
   };
 }
 
@@ -322,12 +322,12 @@ test('migration upgrades old applications and balances in place, and can run twi
   assert.equal(old.experience, 'Original');
   assert.equal(old.ticket_version, 0);
   assert.equal(BigInt((await workerLedger(db, BUILDER)).totals.pending), 75n);
-  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM cow_schema_migrations')).count), 1);
+  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM cow_schema_migrations')).count), 2);
 });
 
 test('applications show all answers privately and concurrent duplicate or review actions cannot win twice', async (t) => {
   const db = await database(t);
-  const { ctx, roleStaff, messages, overwrites, created } = ticketsContext(db);
+  const { ctx, roleStaff, messages, deleted, created } = ticketsContext(db);
   const answers = optionValues({
     team: 'builder', ign: 'MCBuilder', age: 18, timezone: 'Europe/Paris', availability: 'Evenings',
     experience: 'Four years', position: 'Builder', motivation: 'I enjoy building', 'previous-work': 'Portfolio examples',
@@ -353,8 +353,7 @@ test('applications show all answers privately and concurrent duplicate or review
     reviewApplication(staff, row.id, 'close', row.ticket_id),
   ]);
   assert.equal(reviews.filter((result) => result.status === 'fulfilled').length, 1);
-  assert.equal(messages.at(-1).components.length, 0);
-  assert.equal(overwrites.at(-1).values.SendMessages, false);
+  assert.deepEqual(deleted, [row.ticket_id]);
   await saveApplication(ctx, '100000000000000014', { track: 'builder', experience: 'New attempt', answers: row.answers });
   assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM staff_applications')).count), 2);
 });
@@ -478,7 +477,7 @@ test('only administrators can post the first advertisement and later price chang
 
 test('trade buttons open one private ticket with the advertised price and reject stale buttons', async (t) => {
   const db = await database(t);
-  const { ctx, created, messages } = ticketsContext(db);
+  const { ctx, created, messages, deleted } = ticketsContext(db);
   await db.query(`INSERT INTO product_prices (item_key, buy_price, sell_price, channel_id, message_id,
     revision, display_revision, display_buy, display_sell) VALUES ($1, 16, 18, $2, $3, 5, 5, 16, 18)`,
   [ITEM, TEST_CHANNEL, TEST_MESSAGE]);
@@ -505,7 +504,7 @@ test('trade buttons open one private ticket with the advertised price and reject
   });
   assert.equal(BigInt(sale.unit_price), 16n);
   await tradeButton(ctx, { channelId: stored.ticket_id, customId: 'trade:close:' + stored.id });
-  assert.equal(messages.at(-1).components.length, 0);
+  assert.deepEqual(deleted, [stored.ticket_id]);
 });
 
 test('accepting an application assigns the starting role once, and application details are validated', async (t) => {
@@ -523,15 +522,98 @@ test('accepting an application assigns the starting role once, and application d
     added.push(id);
     applicant.roles.cache.set(id, {});
   };
-  const { ctx, roleStaff, messages } = ticketsContext(db, applicant);
+  const { ctx, roleStaff, deleted } = ticketsContext(db, applicant);
   const id = '100000000000000027';
   await apply(ctx, { id, options: optionValues(values) });
   const result = await reviewApplication({ ...ctx, actor: roleStaff }, id, 'accept', 'ticket-1');
   assert.match(result, /Test Builder/);
   assert.deepEqual(added, [TRACK.test]);
-  assert.match(messages.at(-1).embeds[0].toJSON().description, /Accepted/);
+  assert.deepEqual(deleted, ['ticket-1']);
   const member = await one(db, 'SELECT rank, role_synced FROM staff_members WHERE user_id = $1', [WINNER]);
   assert.deepEqual(member, { rank: 0, role_synced: true });
   await assert.rejects(reviewApplication({ ...ctx, actor: roleStaff }, id, 'accept', 'ticket-1'), /already been reviewed/);
   assert.equal(added.length, 1);
+});
+
+test('guided Helper application handles blocked DMs, resumes, opens an interview on request and advances after rejection', async (t) => {
+  const db = await database(t);
+  const { ctx, roleStaff, created, deleted, dms } = ticketsContext(db);
+  const staff = { ...ctx, actor: roleStaff };
+  const review = await setupApplicationReview(ctx);
+  assert.equal(await setupApplicationReview(ctx), review);
+  assert.deepEqual(created[0].permissionOverwrites.map(({ id }) => id), [GUILD, 'bot', 'manager']);
+  assert.deepEqual(created[0].permissionOverwrites[0].deny, [PermissionFlagsBits.ViewChannel]);
+  assert.deepEqual(welcomePanel().components[0].toJSON().components.map(({ label }) => label),
+    ['Apply for Builder', 'Apply for Helper']);
+
+  const id = '100000000000000100';
+  const request = { id, user: { send: async () => { throw Object.assign(new Error('Cannot DM'), { code: 50007 }); } } };
+  await assert.rejects(beginApplication(ctx, request, 'management'), /Discord blocked the DM/);
+  assert.equal(await one(db, 'SELECT id FROM application_drafts'), undefined);
+  const sent = [];
+  let serial = BigInt(id);
+  const send = async (payload) => {
+    sent.push(payload);
+    return { id: String(++serial) };
+  };
+  request.user.send = send;
+  await beginApplication(ctx, request, 'management');
+  const reply = (content) => applicationReply({ ...ctx }, {
+    id: String(++serial), content, author: { id: WINNER }, channel: { send },
+  });
+  await reply('MCPlayer');
+  await reply('abc');
+  assert.match(sent.at(-1).content, /whole number/);
+  assert.equal((await one(db, 'SELECT step FROM application_drafts')).step, 1);
+  await beginApplication(ctx, { ...request, id: String(++serial) }, 'management');
+  assert.match(sent.at(-1).embeds[0].toJSON().title, /2 of 9/);
+  for (const response of ['19', 'UTC+2', 'Evenings', '0', 'I helped a small server', 'I like helping',
+    'Ask for evidence, then escalate', 'Bonemeal grows moss and a water stream collects it']) {
+    await reply(response);
+  }
+  assert.match(sent.at(-1), /Application submitted/);
+  assert.equal(created.length, 1);
+  const app = await one(db, 'SELECT * FROM staff_applications WHERE id = $1', [id]);
+  assert.equal(app.answers.position, 'Helper');
+  assert.equal(app.answers.vouches, 0);
+  assert(app.answers.scenario && app.answers.farm);
+  assert.equal(app.ticket_version, 0);
+
+  const click = (action, record = '') => ({ channelId: review, customId: ['recruit', action, record].join(':') });
+  await assert.rejects(recruitmentButton(ctx, click('review')), /Only the Owner and Manager/);
+  const card = await recruitmentButton(staff, click('review'));
+  assert.equal(card.embeds[0].toJSON().title, 'Helper application');
+  assert.match((await recruitmentButton(staff, click('interview', id))).content, /Interview ticket/);
+  assert.match((await recruitmentButton(staff, click('interview', id))).content, /Interview ticket/);
+  assert.equal(created.length, 2);
+
+  const nextId = '100000000000000999';
+  await saveApplication(ctx, nextId, { track: 'builder', experience: 'Builder example', answers: app.answers });
+  const next = await recruitmentButton(staff, click('deny', id));
+  assert.match(next.content, /DMed the applicant/);
+  assert.match(next.embeds[0].toJSON().footer.text, new RegExp(nextId));
+  assert.deepEqual(deleted, ['ticket-2']);
+  assert.equal(dms[0].id, WINNER);
+  assert.match(dms[0].payload.content, /Helper.*rejected/);
+  assert.match((await recruitmentButton(staff, click('deny', nextId))).content, /No more staff apps/);
+});
+
+test('giveaway proof posted in a ticket is preserved until the winner confirms receipt', async (t) => {
+  const db = await database(t);
+  const id = '100000000000000030';
+  const { ctx, deleted, messages } = ticketsContext(db);
+  const ticket = await ctx.guild.channels.create({ topic: 'The Cow giveaway ' + id });
+  await db.query(`INSERT INTO giveaways (id, host_id, prize, channel_id, ticket_id, ends_at, ended_at, result_posted,
+    winner_id, proof_at, proof_name, proof_bytes)
+    VALUES ($1, $2, '100M', 'public', $3, now(), now(), true, $4, now(), 'proof.png', $5)`,
+  [id, HOST, ticket.id, WINNER, Buffer.from([1, 2])]);
+  ctx.client.users.fetch = async () => ({ send: async () => { throw Object.assign(new Error('DM blocked'), { code: 50007 }); } });
+  await advanceGiveaway(ctx, id);
+  assert.equal(deleted.length, 0);
+  const customId = messages.at(-1).components[0].toJSON().components[0].custom_id;
+  await assert.rejects(acknowledgeGiveawayProof(ctx, { customId, channelId: ticket.id, user: { id: HOST } }),
+    /Only the winner/);
+  await acknowledgeGiveawayProof(ctx, { customId, channelId: ticket.id, user: { id: WINNER } });
+  assert.deepEqual(deleted, [ticket.id]);
+  assert((await one(db, 'SELECT closed_at FROM giveaways WHERE id = $1', [id])).closed_at);
 });

@@ -7,7 +7,7 @@ The bot runs on Node.js 24. It can save records in a persistent directory using 
 ## Set up Discord
 
 1. Have Aiden or the person who will maintain the bot create an app called **The Cow** in the [Discord Developer Portal](https://discord.com/developers/applications). On the **Bot** page, generate the bot token and save it in a password manager or a deployment secret. Keep it out of GitHub.
-2. On the app’s **Installation** page use **Guild Install** with the `bot` and `applications.commands` scopes. Select **View Channels**, **Send Messages**, **Read Message History**, **Attach Files**, **Use Application Commands**, **Manage Channels**, **Manage Roles**, **Manage Messages**, **Moderate Members**, and **Ban Members**. Install it in a test server first. Keep the **Interactions Endpoint URL** empty. The Cow connects to Discord through the Gateway using the standard Guilds intent.
+2. On the app’s **Installation** page use **Guild Install** with the `bot` and `applications.commands` scopes. Select **View Channels**, **Send Messages**, **Read Message History**, **Embed Links**, **Attach Files**, **Use Application Commands**, **Manage Channels**, **Manage Roles**, **Manage Messages**, **Moderate Members**, and **Ban Members**. Install it in a test server first. Keep the **Interactions Endpoint URL** empty. The Cow uses the Guilds and Direct Messages Gateway intents. Applicants must allow DMs from the bot.
 3. Create or identify the Discord roles for each builder and management rank, plus Manager, Muted, and any minor roles such as Scammer and Booster. Move The Cow’s bot role above the roles it will assign and the members it will moderate. Put each ladder in the order shown below. The bot uses the actual Discord server owner for Owner access. Enable **Use Application Commands** for your member role in the channels where members should run the bot.
 4. Keep staff ladder, builder, mute, and minor roles free of native moderation and admin permissions. This lets The Cow enforce rank limits for its commands. Review any native permissions granted through other roles as well. A Booster role on the minor-role list must be a regular role you created.
 5. For **Muted**, deny text posting, thread posting, and speaking in the appropriate category or channel permissions, and sync related channels to their categories. Review any individual or role-specific overrides that grant those permissions. An indefinite mute lasts until `/mod unsilence`. Members can still use their Discord DMs.
@@ -66,7 +66,7 @@ Fill in `.env` and `config.json` before running `npm start`. If you already have
    | `DATABASE_URL` | Internal PostgreSQL URI |
    | `COW_CONFIG` | Entire contents of the filled-in JSON config |
 
-5. Deploy and look for **The Cow is ready** in the logs. Try a small giveaway with a second member before using it live. Confirm the host can receive DMs, the winner can see the ticket, proof arrives, and the ticket becomes read-only.
+5. Deploy and look for **The Cow is ready** in the logs. Try a small giveaway with a second member before using it live. Confirm the host can receive DMs, the winner can see the ticket, proof arrives, and the ticket is deleted after delivery.
 6. Deploy the production instance against Aiden’s server and its own database. If you also test the same Discord app elsewhere, keep the test process and database separate. Back up the production PostgreSQL database to preserve payout records.
 
 [Northflank deployment guide](https://northflank.com/docs/v1/application/getting-started/build-and-deploy-your-code) · [Northflank PostgreSQL setup](https://northflank.com/docs/v1/application/databases-and-persistence/deploy-databases-on-northflank/deploy-postgresql-on-northflank)
@@ -99,7 +99,12 @@ Builds 5, 10, and 15 pay at the previous rank before triggering the promotion. A
 
 ## Staff and moderation
 
-Use `/apply` with the team, Minecraft IGN, age, timezone, availability, experience, desired position, motivation, and optional previous work. The bot saves the answers and immediately opens a private ticket for the applicant, Owner, and Manager. Discord administrators retain their usual channel access. Staff can **Accept**, **Deny**, or **Close** the application from the ticket. The bot disables the buttons and makes the applicant’s ticket read-only after review. Members can have one active application per team. Owner and Manager can also use `/staff applications`, `/staff application`, `/staff approve`, `/staff reject`, and `/staff close`. Pre-upgrade applications remain reviewable through `/staff` with their original answers. Approved applicants start as Test Builder or Trial Helper. Manual promotions and demotions move one rank at a time. Manager commands are restricted by the staff hierarchy, including protection for the Owner and other Managers.
+1. The Owner or Manager runs `/staff application-panel` in the public applications channel. The optional `channel` and `welcome` fields select a destination and customize the welcome text. Members can also run `/apply` to open a private copy of the role picker.
+2. Applicants choose **Apply for Builder** or **Apply for Helper**, then answer one question at a time in DMs. Both teams answer questions about their IGN, age, timezone, availability, vouches, experience, motivation, and how a moss farm works. Builders share previous work and Helpers answer a moderation scenario. Answers are saved as they go. Clicking the same role button resumes a draft. Typing `cancel application` in DMs discards the draft.
+3. The Cow creates a private `#staff-review` channel on startup. If setup needs repair, the Owner or Manager can run `/staff review-setup`. Click **Review applications** to open the pending queue. **Next pending** cycles through applications. **Open interview** creates a private ticket for discussion with the applicant. **Accept** assigns Test Builder or Trial Helper. **Reject** sends the applicant a DM and reports if Discord blocked it. Decisions move to the next pending application or show “No more staff apps.”
+4. Existing applications remain reviewable with their original answers. Owner and Manager can also use `/staff applications`, `/staff application`, `/staff approve`, `/staff reject`, and `/staff close`. Interview channels are deleted when the application is decided or closed. The Cow keeps the application answers and decision history. Discord administrators retain native access to private channels.
+
+Manual promotions and demotions move one rank at a time. Manager commands follow the staff hierarchy, including protection for the Owner and other Managers.
 
 | Management rank | Minimum time before the next rank | Additional authority |
 | --- | --- | --- |
@@ -118,7 +123,7 @@ Time is counted at the current rank. Owner and Manager make the promotion decisi
 
 1. Management staff use `/giveaway start` with a prize, duration in minutes, and optional channel. Members click **Enter giveaway**. The host can run `/giveaway end` to draw early.
 2. At the draw, The Cow picks one entrant, updates the giveaway post, and opens a private ticket. It DMs the host with the winner and repeats every 24 hours while payout proof is outstanding.
-3. The host uses `/giveaway proof` in the private ticket with a receipt or screenshot of up to 8 MiB. The bot stops reminders, sends the proof to the winner, and makes the ticket read-only. If Discord blocks a DM, the bot posts the notice or proof in the private ticket so the participants can still see it.
+3. The host uses `/giveaway proof` in the private ticket with a receipt or screenshot of up to 8 MiB. The Cow stops reminders, DMs the proof to the winner, and deletes the ticket. If Discord blocks the winner’s DM, the proof stays in the ticket until the winner clicks **Proof received · delete ticket**. Blocked host reminders go to the private ticket.
 
 ## Product advertisements and trade tickets
 
@@ -128,7 +133,7 @@ After setting both prices, use `/pricead post item:skeleton_spawner channel:#sho
 
 Use `/pricead bind item:skeleton_spawner message:<Discord message link>` to link an existing ad sent by The Cow. You can provide a raw message ID and channel instead. For messages with multiple images, pass the old ad’s filename in the `image` option. The Cow replaces that image with the text and buttons and retains other attachments. Discord restricts message edits to the author.
 
-Prices are written from the server’s perspective. The server pays the **buy** price when a customer clicks **Sell**, and the customer pays the **sell** price when they click **Buy**. Each button opens a private ticket for the customer and trade staff, with the unit price captured from the advertisement as displayed. The customer and trade staff can close the ticket. Completed trades are coordinated in Discord. The bot stores the quote and ticket history.
+Prices are written from the server’s perspective. The server pays the **buy** price when a customer clicks **Sell**, and the customer pays the **sell** price when they click **Buy**. Each button opens a private ticket for the customer and trade staff, with the unit price captured from the advertisement as displayed. The customer and trade staff can close and delete the channel. The Cow keeps the quote and closure record.
 
 ## Optional workflow settings
 
@@ -142,11 +147,11 @@ Add these keys to `config.json` or `COW_CONFIG` as needed.
 | `payoutChannelId` | Optional existing payout text channel. `/payout setup` stores the current choice in the database. |
 | `products` | Map of product keys to display names. Skeleton spawners are included by default. Up to 25 products appear in the slash command picker. |
 
-Leave closed tickets available for review or move them to an archive as the categories fill. Give The Cow channel access and overwrite permissions in its ticket categories. Enable **Use Application Commands** for members in the channels where they should apply or view payouts.
+Closed ticket channels and their Discord conversations are deleted. Give The Cow channel access, Manage Channels, and overwrite permissions in the ticket categories. Enable **Use Application Commands** for members in the channels where they should apply or view payouts.
 
 ## Upgrading an existing deployment
 
-Stop the bot briefly and back up the existing database before updating files. Keep the token, configuration, and current database directory. On startup, migration `001-workflows.sql` adds application ticket fields, manual payouts, product prices, and trade tickets. It replaces the existing pending application index with an equivalent constraint that also lets staff close applications. The migration runs inside one transaction and records its version. Existing staff, payout, build, and giveaway records are retained.
+Stop the bot briefly and back up the existing database before updating files. Keep the token, configuration, and current database directory. On startup, migration `001-workflows.sql` adds application tickets, manual payouts, product prices, and trade tickets. Migration `002-recruitment.sql` adds resumable DM drafts, the review panel IDs, rejection DM status, and giveaway proof acknowledgement. Migrations run in one transaction and record their versions. Existing staff, payout, build, application, and giveaway records are retained.
 
 The PostgreSQL client pool is limited to three connections with 2 MiB query work memory. Embedded PostgreSQL uses one connection and 16 MiB shared buffers. Worker history is paginated, reminder queries return up to 15 balances, and recovery jobs read bounded batches. Discord message and member caches are capped. The text advertisement requires no renderer or image buffers.
 

@@ -20,17 +20,12 @@ const price = (option, name) => string(option, name, 'In-game amount, e.g. 16m, 
 const textChannel = (option) => option.setName('channel').setDescription('Server text channel').addChannelTypes(ChannelType.GuildText);
 
 const roots = [
-  new SlashCommandBuilder().setName('apply').setDescription('Apply to join a staff team')
-    .addStringOption(track)
-    .addStringOption((option) => string(option, 'ign', 'Minecraft in-game name', true, 32))
-    .addIntegerOption((option) => integer(option, 'age', 'Your age in years', 1, 120, true))
-    .addStringOption((option) => string(option, 'timezone', 'Time zone, e.g. Europe/Paris or UTC+2', true, 60))
-    .addStringOption((option) => string(option, 'availability', 'When you are usually available', true, 240))
-    .addStringOption((option) => string(option, 'experience', 'Your relevant experience', true, 900))
-    .addStringOption((option) => string(option, 'position', 'The position you are applying for'))
-    .addStringOption((option) => string(option, 'motivation', 'Why you want to join', true, 900))
-    .addStringOption((option) => string(option, 'previous-work', 'Portfolio links or examples of previous work', false, 900)),
+  new SlashCommandBuilder().setName('apply').setDescription('Start a Builder or Helper application in DMs'),
   new SlashCommandBuilder().setName('staff').setDescription('Manage staff applications and ranks')
+    .addSubcommand((sub) => sub.setName('application-panel').setDescription('Post the Builder and Helper application buttons')
+      .addChannelOption(textChannel)
+      .addStringOption((option) => string(option, 'welcome', 'Optional welcome message for applicants', false, 450)))
+    .addSubcommand((sub) => sub.setName('review-setup').setDescription('Create or repair the private staff review panel'))
     .addSubcommand((sub) => sub.setName('applications').setDescription('List pending applications').addIntegerOption(page))
     .addSubcommand((sub) => sub.setName('application').setDescription('Read a staff application')
       .addStringOption((option) => id(option, 'Application ID')))
