@@ -1,11 +1,11 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import {
-  activeApplication, applicationEmbed, insertApplication, reviewApplication, syncApplicationTicket,
-  validateAge, validateIgn, validateTimezone,
+  activeApplication, applicationEmbed, applicationReviewers, grantApplicationDeveloper, insertApplication,
+  requireApplicationReviewer, requireApplicationTarget, reviewApplication, syncApplicationTicket, validateAge,
+  validateIgn, validateTimezone,
 } from './applications.js';
 import { one, transaction } from './database.js';
 import { UserError, ensure, isId, rankOf } from './rules.js';
-import { requireLeadership, requireLowerStaff } from './staff.js';
 import { showTicketMessage } from './tickets.js';
 
 const noMentions = { parse: [] };
@@ -40,9 +40,9 @@ const rowOf = (...buttons) => new ActionRowBuilder().addComponents(...buttons);
 const button = (action, label, style, id) => new ButtonBuilder()
   .setCustomId(['recruit', action, id].filter(Boolean).join(':')).setLabel(label).setStyle(style);
 
-export function welcomePanel(welcome = 'Want to join the MOO team? Choose a role below to get started.') {
+export function welcomePanel(welcome = 'Want to join the MOO team? Choose a role below to get started.', config = {}) {
   const embed = new EmbedBuilder().setColor(0x167d82).setTitle('Join the MOO team')
-    .setDescription(welcome + '\n\nThe Cow will DM you one question at a time. Your answers go to the Owner and Manager.');
+    .setDescription(welcome + '\n\nThe Cow will DM you one question at a time. Your answers go to ' + applicationReviewers(config) + '.');
   return {
     embeds: [embed], allowedMentions: noMentions,
     components: [rowOf(
@@ -52,11 +52,13 @@ export function welcomePanel(welcome = 'Want to join the MOO team? Choose a role
   };
 }
 
-async function sendQuestion(db, draft, destination) {
+async function sendQuestion(db, draft, destination, config) {
   const list = questions(draft.track);
   const embed = new EmbedBuilder().setColor(0x167d82)
     .setTitle(teamNames[draft.track] + ' application · ' + (draft.step + 1) + ' of ' + list.length)
-    .setDescription(list[draft.step][1])
+    .setDescription(draft.step === 0
+      ? 'Your answers are reviewed by ' + applicationReviewers(config) + '.\n\n' + list[draft.step][1]
+      : list[draft.step][1])
     .setFooter({ text: 'Reply with a message. Type “cancel application” to discard this draft.' });
   const prompt = await destination.send({ embeds: [embed], allowedMentions: noMentions });
   await db.query('UPDATE application_drafts SET prompt_id = $1 WHERE id = $2 AND step = $3', [prompt.id, draft.id, draft.step]);
@@ -76,7 +78,7 @@ export async function beginApplication(ctx, interaction, track) {
     const draft = await one(db, 'SELECT * FROM application_drafts WHERE user_id = $1', [actor.id]);
     ensure(draft.track === track, 'Finish your ' + teamNames[draft.track] +
       ' application first, or type “cancel application” in your DMs with The Cow.');
-    await sendQuestion(db, draft, interaction.user);
+    await sendQuestion(db, draft, interaction.user, config);
     return 'Check your DMs from The Cow for your ' + teamNames[track] + ' application.';
   } catch (error) {
     if (error.code === 50007) {
@@ -124,12 +126,12 @@ export async function applicationReply(ctx, message) {
         await insertApplication(tx, { ...ctx, actor }, draft.id, { track: draft.track, experience, answers: details }, false);
         await tx.query('DELETE FROM application_drafts WHERE id = $1', [draft.id]);
       });
-      await message.channel.send('Application submitted. The MOO Owner and Manager can now review your answers.');
+      await message.channel.send('Application submitted. Your answers are ready for staff review.');
       return;
     }
     const next = await one(db, `UPDATE application_drafts SET answers = $1, step = step + 1, prompt_id = NULL
       WHERE id = $2 AND prompt_id = $3 RETURNING *`, [JSON.stringify(answers), draft.id, draft.prompt_id]);
-    if (next) await sendQuestion(db, next, message.channel);
+    if (next) await sendQuestion(db, next, message.channel, ctx.config);
   } catch (error) {
     if (!(error instanceof UserError)) console.warn('Application DM could not continue', { code: error.code ?? error.name });
     const content = error instanceof UserError ? error.message
@@ -158,7 +160,8 @@ export async function setupApplicationReview({ db, client, guild, config }) {
         { id: guild.id, type: 0, deny: [PermissionFlagsBits.ViewChannel] },
         { id: client.user.id, type: 1, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory,
           PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks] },
-        { id: config.managerRoleId, type: 0, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory] },
+        ...[config.managerRoleId, config.applicationDeveloperRoleId].filter(Boolean)
+          .map((id) => ({ id, type: 0, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory] })),
       ];
       const found = guild.channels.cache.find((entry) => entry?.type === ChannelType.GuildText && entry.topic === reviewTopic);
       if (found) {
@@ -170,11 +173,13 @@ export async function setupApplicationReview({ db, client, guild, config }) {
       }
       await db.query('UPDATE cow_server SET application_review_channel_id = $1, application_review_message_id = NULL',
         [channel.id]);
+    } else {
+      await grantApplicationDeveloper(config, channel, reviewTopic, { ViewChannel: true, ReadMessageHistory: true });
     }
     const dashboard = await showTicketMessage(channel, 'application-review-' + guild.id,
       channel.id === settings.application_review_channel_id ? settings.application_review_message_id : null, {
         embeds: [new EmbedBuilder().setColor(0x167d82).setTitle('Staff application review')
-          .setDescription('Open the queue to read pending Builder and Helper applications. Each application has an interview option and a decision. Only the Owner and Manager can use the queue.')],
+          .setDescription('Open the queue to read pending Builder and Helper applications. Each application has an interview option and a decision. Access is limited to ' + applicationReviewers(config) + '.')],
         components: [rowOf(button('review', 'Review applications', ButtonStyle.Primary))],
       });
     await db.query('UPDATE cow_server SET application_review_message_id = $1', [dashboard.id]);
@@ -185,7 +190,7 @@ export async function setupApplicationReview({ db, client, guild, config }) {
 }
 
 export async function recruitmentStaffCommand(ctx, interaction) {
-  requireLeadership(ctx.actor, ctx.guild, ctx.config);
+  requireApplicationReviewer(ctx);
   if (interaction.options.getSubcommand() === 'review-setup') {
     const channelId = await setupApplicationReview(ctx);
     return channelId ? 'The application review panel is ready in <#' + channelId + '>.' : 'Review setup is already running.';
@@ -194,7 +199,7 @@ export async function recruitmentStaffCommand(ctx, interaction) {
   const channel = await ctx.guild.channels.fetch(channelId);
   ensure(channel?.type === ChannelType.GuildText, 'Choose a server text channel for the application post.');
   const welcome = interaction.options.getString('welcome')?.trim() || undefined;
-  const posted = await channel.send(welcomePanel(welcome));
+  const posted = await channel.send(welcomePanel(welcome, ctx.config));
   return 'Application post published.\n' + posted.url;
 }
 
@@ -221,6 +226,7 @@ function reviewCard(app, result = '') {
       button('deny', 'Reject', ButtonStyle.Danger, app.id),
       button('interview', app.ticket_id ? 'Get interview link' : 'Open interview', ButtonStyle.Primary, app.id),
       button('next', 'Next pending', ButtonStyle.Secondary, app.id),
+      button('close', 'Close application', ButtonStyle.Secondary, app.id),
     )],
   };
 }
@@ -228,8 +234,8 @@ function reviewCard(app, result = '') {
 export async function recruitmentButton(ctx, interaction) {
   const [, action, id] = interaction.customId.split(':');
   if (Object.hasOwn(teamNames, action)) return beginApplication(ctx, interaction, action);
-  const { db, guild, config, actor } = ctx;
-  requireLeadership(actor, guild, config);
+  const { db, guild, config } = ctx;
+  requireApplicationReviewer(ctx);
   const settings = await one(db, 'SELECT application_review_channel_id FROM cow_server');
   ensure(settings.application_review_channel_id === interaction.channelId, 'Use the staff review panel to review applications.');
   if (action === 'review') return reviewCard(await pendingApplication(db));
@@ -243,12 +249,15 @@ export async function recruitmentButton(ctx, interaction) {
       throw error;
     });
     ensure(applicant, 'The applicant is no longer in MOO.');
-    requireLowerStaff(actor, applicant, guild, config);
+    requireApplicationTarget(ctx, applicant);
     const existing = row.ticket_id && await guild.channels.fetch(row.ticket_id, { force: true }).catch((error) => {
       if (error.code === 10003) return null;
       throw error;
     });
-    if (!existing) {
+    if (existing) {
+      await grantApplicationDeveloper(config, existing, 'The Cow application ' + id,
+        { ViewChannel: true, ReadMessageHistory: true, SendMessages: true, AttachFiles: true });
+    } else {
       await db.query(`UPDATE staff_applications SET ticket_version = ticket_version + 1, next_ticket_retry = now()
         WHERE id = $1 AND ${pending} AND ticket_version = ticket_synced`, [id]);
     }
@@ -257,7 +266,7 @@ export async function recruitmentButton(ctx, interaction) {
     if (!app) return reviewCard(await pendingApplication(db, id), 'That application has already been reviewed.');
     return reviewCard(app, ticketId ? 'Interview ticket <#' + ticketId + '>.' : 'The Cow will retry opening the interview ticket.');
   }
-  ensure(action === 'accept' || action === 'deny', 'Unknown application action.');
+  ensure(['accept', 'deny', 'close'].includes(action), 'Unknown application action.');
   let result;
   try {
     result = await reviewApplication(ctx, id, action);

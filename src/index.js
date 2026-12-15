@@ -14,7 +14,7 @@ import { UserError } from './rules.js';
 import { runRoleSync, staff } from './staff.js';
 
 const handlers = {
-  apply: (ctx, interaction) => interaction.options.getString('team') ? apply(ctx, interaction) : welcomePanel(),
+  apply: (ctx, interaction) => interaction.options.getString('team') ? apply(ctx, interaction) : welcomePanel(undefined, ctx.config),
   staff: (ctx, interaction) => {
     const sub = interaction.options.getSubcommand();
     if (sub === 'application-panel' || sub === 'review-setup') return recruitmentStaffCommand(ctx, interaction);
@@ -81,7 +81,7 @@ async function main() {
       const button = interaction.isButton() ? interaction.customId.split(':', 1)[0] : null;
       const buttonHandler = Object.hasOwn(buttons, button) ? buttons[button] : null;
       if (!isEntry && !buttonHandler && (!interaction.isChatInputCommand() || !Object.hasOwn(handlers, interaction.commandName))) return;
-      const updateReview = button === 'recruit' && /^recruit:(accept|deny|interview|next):/.test(interaction.customId);
+      const updateReview = button === 'recruit' && /^recruit:(accept|deny|close|interview|next):/.test(interaction.customId);
       try {
         if (updateReview) await interaction.deferUpdate();
         else await interaction.deferReply({ flags: MessageFlags.Ephemeral });

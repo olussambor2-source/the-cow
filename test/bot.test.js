@@ -570,6 +570,48 @@ test('a former builder can be approved again after losing their Discord rank', a
   assert.equal((await one(db, "SELECT rank FROM staff_members WHERE user_id = $1 AND track = 'management'", [WINNER])).rank, 1);
 });
 
+test('Owner and configured Developer can review themselves and higher ranks without changing general staff permissions', async (t) => {
+  const db = await database(t);
+  const { ctx, created, dms } = ticketsContext(db);
+  const developer = fakeMember(WINNER, ['application-dev']);
+  const manager = fakeMember(HOST, ['manager']);
+  const owner = fakeMember(OWNER, []);
+  const people = new Map([developer, manager, owner].map((member) => [member.id, member]));
+  ctx.guild.members.fetch = async ({ user }) => people.get(user);
+  ctx.config.applicationDeveloperRoleId = 'application-dev';
+  const dev = { ...ctx, actor: developer };
+  const leader = { ...ctx, actor: owner };
+  const standardManager = { ...ctx, actor: manager };
+  const insert = (id, person) => db.query(
+    "INSERT INTO staff_applications (id, user_id, track, experience) VALUES ($1, $2, 'builder', 'Test application')",
+    [id, person.id]);
+
+  const review = await setupApplicationReview(ctx);
+  assert.deepEqual(created[0].permissionOverwrites.map(({ id }) => id), [GUILD, 'bot', 'manager', 'application-dev']);
+  const click = (action, id = '') => ({ channelId: review, customId: ['recruit', action, id].join(':') });
+  const ownDev = '100000000000000140';
+  await insert(ownDev, developer);
+  assert.throws(() => requireLeadership(developer, ctx.guild, ctx.config), /Only the Owner and Manager/);
+  assert.match((await recruitmentButton(dev, click('interview', ownDev))).content, /Interview ticket/);
+  assert.deepEqual(created[1].permissionOverwrites.map(({ id }) => id),
+    [GUILD, 'bot', WINNER, 'manager', 'application-dev']);
+  assert.match((await recruitmentButton(dev, click('deny', ownDev))).content, /Rejected/);
+  assert.equal(dms[0].id, WINNER);
+
+  const ownOwner = '100000000000000141';
+  await insert(ownOwner, owner);
+  await assert.rejects(recruitmentButton(standardManager, click('deny', ownOwner)), /members below you/);
+  assert.match((await recruitmentButton(leader, click('deny', ownOwner))).content, /Rejected/);
+  assert.equal(dms[1].id, OWNER);
+
+  const higher = '100000000000000142';
+  await insert(higher, manager);
+  await assert.rejects(recruitmentButton(standardManager, click('close', higher)), /another human member/);
+  const closed = await recruitmentButton(dev, click('close', higher));
+  assert.match(closed.content, /Application closed[\s\S]*No more staff apps/);
+  assert.equal(dms.length, 2);
+});
+
 test('guided Helper application handles blocked DMs, resumes, opens an interview on request and advances after rejection', async (t) => {
   const db = await database(t);
   const { ctx, roleStaff, created, deleted, dms } = ticketsContext(db);

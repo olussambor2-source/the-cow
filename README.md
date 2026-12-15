@@ -101,8 +101,8 @@ Builds 5, 10, and 15 pay at the previous rank before triggering the promotion. A
 
 1. The Owner or Manager runs `/staff application-panel` in the public applications channel. The optional `channel` and `welcome` fields select a destination and customize the welcome text. Members can also run `/apply` to open a private copy of the role picker.
 2. Applicants choose **Apply for Builder** or **Apply for Helper**, then answer one question at a time in DMs. Both teams answer questions about their IGN, age, timezone, availability, vouches, experience, motivation, and how a moss farm works. Builders share previous work and Helpers answer a moderation scenario. Answers are saved as they go. Clicking the same role button resumes a draft. Typing `cancel application` in DMs discards the draft.
-3. The Cow creates a private `#staff-review` channel on startup. If setup needs repair, the Owner or Manager can run `/staff review-setup`. Click **Review applications** to open the pending queue. **Next pending** cycles through applications. **Open interview** creates a private ticket for discussion with the applicant. **Accept** assigns Test Builder or Trial Helper. **Reject** sends the applicant a DM and reports if Discord blocked it. Decisions move to the next pending application or show “No more staff apps.”
-4. Existing applications remain reviewable with their original answers. Owner and Manager can also use `/staff applications`, `/staff application`, `/staff approve`, `/staff reject`, and `/staff close`. Interview channels are deleted when the application is decided or closed. The Cow keeps the application answers and decision history. Discord administrators retain native access to private channels.
+3. The Cow creates a private `#staff-review` channel on startup. If setup needs repair, an application reviewer can run `/staff review-setup`. Click **Review applications** to open the pending queue. **Next pending** cycles through applications. **Open interview** creates a private ticket for discussion with the applicant. **Accept** assigns Test Builder or Trial Helper. **Reject** sends the applicant a DM and reports if Discord blocked it. **Close application** clears a test or withdrawn submission without sending a rejection. Each action moves to the next pending application or shows “No more staff apps.”
+4. The Owner and the configured Developer role can review their own applications and applications from any staff rank. Managers follow the staff hierarchy. Reviewers can use `/staff applications`, `/staff application`, `/staff approve`, `/staff reject`, and `/staff close`. Interview channels are deleted when the application is decided or closed. The Cow keeps the application answers and decision history. Discord administrators retain native access to private channels.
 
 Manual promotions and demotions move one rank at a time. Manager commands follow the staff hierarchy, including protection for the Owner and other Managers.
 
@@ -142,6 +142,7 @@ Add these keys to `config.json` or `COW_CONFIG` as needed.
 | Key | Purpose |
 | --- | --- |
 | `applicationCategoryId` | Category for application tickets. Defaults to the giveaway category. |
+| `applicationDeveloperRoleId` | Optional Developer role ID. Grants full application review access, including private interviews and applications from any staff rank. |
 | `tradeCategoryId` | Category for trade tickets. Defaults to the giveaway category. |
 | `tradeStaffRoleIds` | Extra roles allowed in trade tickets. Manager and Owner already have access. |
 | `payoutChannelId` | Optional existing payout text channel. `/payout setup` stores the current choice in the database. |

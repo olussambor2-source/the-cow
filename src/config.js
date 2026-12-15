@@ -38,6 +38,7 @@ export function loadConfig(env = process.env) {
     payoutRecipientId: raw.payoutRecipientId || null,
     giveawayCategoryId: raw.giveawayCategoryId,
     applicationCategoryId: raw.applicationCategoryId || null,
+    applicationDeveloperRoleId: raw.applicationDeveloperRoleId || null,
     tradeCategoryId: raw.tradeCategoryId || null,
     payoutChannelId: raw.payoutChannelId || null,
     tradeStaffRoleIds: raw.tradeStaffRoleIds ?? [],
@@ -52,6 +53,7 @@ export function loadConfig(env = process.env) {
   };
   const roles = [
     ['managerRoleId', config.managerRoleId],
+    ...(config.applicationDeveloperRoleId ? [['applicationDeveloperRoleId', config.applicationDeveloperRoleId]] : []),
     ['muteRoleId', config.muteRoleId],
     ...Object.entries(config.minorRoles),
     ...Object.entries(config.roles.builder),
@@ -100,6 +102,11 @@ export async function verifyGuild(guild, config, categoryType) {
   }
   const manager = roles.get(config.managerRoleId);
   verify(manager && manager.id !== guild.id && !manager.managed, 'Configure a regular Manager role.');
+  if (config.applicationDeveloperRoleId) {
+    const developer = roles.get(config.applicationDeveloperRoleId);
+    verify(developer && developer.id !== guild.id && !developer.managed,
+      'Configure a regular Discord role for applicationDeveloperRoleId.');
+  }
   const management = Object.values(config.roles.management);
   for (const id of [config.muteRoleId, ...Object.values(config.minorRoles), ...Object.values(config.roles.builder), ...management]) {
     const role = roles.get(id);

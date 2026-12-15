@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder } from 'discord.js';
 import { audit, one, transaction } from './database.js';
 import { RANKS, ensure, isId, rankOf } from './rules.js';
 import { lockStaff, requireLeadership, requireLowerStaff, syncStaffRole } from './staff.js';
@@ -8,6 +8,33 @@ import { deleteTicket, findOrCreateTicket, showTicketMessage } from './tickets.j
 const syncing = new Set();
 const notifying = new Set();
 const replies = { accept: 'approved', deny: 'rejected', close: 'closed' };
+
+function canOverrideApplicationHierarchy({ actor, guild, config }) {
+  return actor.id === guild.ownerId || Boolean(config.applicationDeveloperRoleId &&
+    config.applicationDeveloperRoleId !== guild.id && actor.roles.cache.has(config.applicationDeveloperRoleId));
+}
+
+export function requireApplicationReviewer(ctx) {
+  if (!canOverrideApplicationHierarchy(ctx)) requireLeadership(ctx.actor, ctx.guild, ctx.config);
+}
+
+export function requireApplicationTarget(ctx, target) {
+  ensure(!target.user.bot, 'Only human members can apply.');
+  if (!canOverrideApplicationHierarchy(ctx)) requireLowerStaff(ctx.actor, target, ctx.guild, ctx.config);
+}
+
+export async function grantApplicationDeveloper(config, channel, topic, permissions) {
+  const role = config.applicationDeveloperRoleId;
+  if (!role) return;
+  ensure(channel.type === ChannelType.GuildText && channel.topic === topic, 'This channel does not match the application workflow.');
+  const overwrite = channel.permissionOverwrites.cache?.get(role);
+  if (overwrite && Object.keys(permissions).every((key) => overwrite.allow.has(key))) return;
+  await channel.permissionOverwrites.edit(role, permissions, { type: 0, reason: 'The Cow application reviewer access' });
+}
+
+export function applicationReviewers(config) {
+  return config.applicationDeveloperRoleId ? 'the Owner, Manager, and Developer' : 'the Owner and Manager';
+}
 
 function answer(options, key, label, min = 1) {
   const value = options.getString(key, true).trim();
@@ -125,7 +152,8 @@ export async function syncApplicationTicket(ctx, id) {
     const ticket = await findOrCreateTicket(ctx, {
       id, ticketId: row.ticket_id, categoryId: config.applicationCategoryId ?? config.giveawayCategoryId,
       name: 'application', topic,
-      userId: row.user_id, staffRoles: [config.managerRoleId], closed: !active(row),
+      userId: row.user_id, staffRoles: [config.managerRoleId, config.applicationDeveloperRoleId].filter(Boolean),
+      closed: !active(row),
     });
     if (ticket) {
       // Save the channel before sending so a restart can resume delivery without opening a second ticket.
@@ -202,7 +230,7 @@ export async function apply(ctx, interaction) {
 
 export async function reviewApplication(ctx, id, action, ticketId = null) {
   const { db, guild, config, actor } = ctx;
-  requireLeadership(actor, guild, config);
+  requireApplicationReviewer(ctx);
   ensure(Object.hasOwn(replies, action), 'Unknown application action.');
   const preview = await one(db, 'SELECT user_id FROM staff_applications WHERE id = $1', [id]);
   ensure(preview, 'Application not found.');
@@ -210,7 +238,7 @@ export async function reviewApplication(ctx, id, action, ticketId = null) {
     if (error.code === 10007) return null;
     throw error;
   });
-  if (target) requireLowerStaff(actor, target, guild, config);
+  if (target) requireApplicationTarget(ctx, target);
   const app = await transaction(db, async (tx) => {
     const row = await one(tx, 'SELECT * FROM staff_applications WHERE id = $1 FOR UPDATE', [id]);
     ensure(active(row), 'That application is unavailable or has already been reviewed.');
@@ -249,7 +277,7 @@ export const isApplicationStaffCommand = (command) =>
   ['applications', 'application', 'approve', 'reject', 'close'].includes(command);
 
 export async function applicationStaffCommand(ctx, interaction) {
-  requireLeadership(ctx.actor, ctx.guild, ctx.config);
+  requireApplicationReviewer(ctx);
   const command = interaction.options.getSubcommand();
   if (command === 'applications') {
     const page = interaction.options.getInteger('page') ?? 1;

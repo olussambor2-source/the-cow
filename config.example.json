@@ -3,6 +3,7 @@
   "payoutRecipientId": "",
   "giveawayCategoryId": "",
   "applicationCategoryId": "",
+  "applicationDeveloperRoleId": "",
   "tradeCategoryId": "",
   "payoutChannelId": "",
   "tradeStaffRoleIds": [],
