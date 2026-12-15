@@ -59,15 +59,20 @@ async function fetchChannel(guild, id) {
 
 export async function setupBuildRequests({ guild, db, client, config }) {
   if (!config.buildOrderMemberRoleId) return null;
+  const me = await guild.members.fetchMe();
+  const grantableBotPost = botPost.filter((permission) => me.permissions.has(permission));
   const state = await one(db, 'SELECT build_request_channel_id, build_request_message_id, build_request_category_id FROM cow_server');
   let category = await fetchChannel(guild, state.build_request_category_id);
   if (!category) {
     category = guild.channels.cache.find((channel) => channel.type === ChannelType.GuildCategory && channel.name === categoryName)
       ?? await guild.channels.create({ name: categoryName, type: ChannelType.GuildCategory, permissionOverwrites: [
         { id: guild.id, type: 0, deny: [PermissionFlagsBits.ViewChannel] },
-        { id: client.user.id, type: 1, allow: botPost },
+        { id: client.user.id, type: 1, allow: grantableBotPost },
         { id: config.managerRoleId, type: 0, allow: read },
-      ], reason: 'The Cow build order tickets' });
+      ], reason: 'The Cow build order tickets' }).catch((error) => {
+        console.warn('Build ticket category could not be created', { code: error.code ?? error.name });
+        throw error;
+      });
     await db.query('UPDATE cow_server SET build_request_category_id = $1', [category.id]);
   }
   ensure(category.type === ChannelType.GuildCategory, 'Build tickets require a category.');
@@ -75,12 +80,14 @@ export async function setupBuildRequests({ guild, db, client, config }) {
   if (!panel) {
     panel = guild.channels.cache.find((channel) => channel.type === ChannelType.GuildText && channel.topic === panelTopic)
       ?? await guild.channels.create({ name: 'order', type: ChannelType.GuildText, topic: panelTopic, permissionOverwrites: [
-        { id: guild.id, type: 0, deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads] },
-        { id: client.user.id, type: 1, allow: botPost },
+        { id: guild.id, type: 0, deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] },
+        { id: client.user.id, type: 1, allow: grantableBotPost },
         { id: config.buildOrderMemberRoleId, type: 0, allow: read },
         { id: config.managerRoleId, type: 0, allow: read },
-      ], reason: 'The Cow build order panel' });
+      ], reason: 'The Cow build order panel' }).catch((error) => {
+        console.warn('Order intake channel could not be created', { code: error.code ?? error.name });
+        throw error;
+      });
     await db.query('UPDATE cow_server SET build_request_channel_id = $1, build_request_message_id = NULL', [panel.id]);
   }
   ensure(panel.type === ChannelType.GuildText && panel.topic === panelTopic, 'Build orders require their own intake channel.');
@@ -89,6 +96,9 @@ export async function setupBuildRequests({ guild, db, client, config }) {
       embeds: [new EmbedBuilder().setColor(0x246e59).setTitle('Order a build')
         .setDescription('Tell us your budget and what you want built. The Cow will open a ticket where you can share a schematic and agree on a price with the builder.')],
       components: [rowsOf(control('open', 'Order', ButtonStyle.Success))],
+    }).catch((error) => {
+      console.warn('Order panel could not be published', { code: error.code ?? error.name });
+      throw error;
     });
   await db.query('UPDATE cow_server SET build_request_message_id = $1 WHERE build_request_channel_id = $2', [sent.id, panel.id]);
   return panel.id;
