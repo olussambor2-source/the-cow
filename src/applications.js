@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder } from 'discord.js';
 import { audit, one, transaction } from './database.js';
-import { RANKS, ensure, isId, rankOf } from './rules.js';
+import { RANKS, UserError, ensure, isId, rankOf } from './rules.js';
 import { lockStaff, requireLeadership, requireLowerStaff, syncStaffRole } from './staff.js';
 import { deleteTicket, findOrCreateTicket, showTicketMessage } from './tickets.js';
 
@@ -94,10 +94,11 @@ export async function insertApplication(tx, { config, actor }, id, { track, expe
   ensure(rankOf(actor, config, track) < 0, 'You already have a role on this team.');
   const record = await lockStaff(tx, actor, config, track);
   ensure(!record || record.role_synced, 'Your team role is being assigned.');
-  const result = await one(tx, `INSERT INTO staff_applications (id, user_id, track, experience, answers, ticket_version)
-    VALUES ($1, $2, $3, $4, $5, $6)
+  const result = await one(tx, `INSERT INTO staff_applications (id, user_id, track, experience, answers, ticket_version, review_notice_at)
+    VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)
     ON CONFLICT (user_id, track) WHERE state = 'pending' AND closed_at IS NULL
-    DO NOTHING RETURNING id`, [id, actor.id, track, experience, JSON.stringify(answers), openTicket ? 1 : 0]);
+    DO NOTHING RETURNING id`, [id, actor.id, track, experience, JSON.stringify(answers), openTicket ? 1 : 0,
+    Boolean(config.applicationNoticeRecipientId)]);
   ensure(result, 'You already have an active application for this team.');
   return result;
 }
@@ -188,6 +189,39 @@ export async function runApplicationTickets(ctx) {
   const notices = await ctx.db.query(`SELECT id FROM staff_applications
     WHERE rejection_notice_result IS NULL AND rejection_notice_at <= now() ORDER BY rejection_notice_at, id LIMIT 5`);
   for (const { id } of notices.rows) await notifyRejection(ctx, id);
+  if (ctx.config.applicationNoticeRecipientId) await runSubmissionNotices(ctx);
+}
+
+async function runSubmissionNotices(ctx) {
+  const { db, guild, config } = ctx;
+  const { rows } = await db.query(`SELECT id, track FROM staff_applications
+    WHERE review_notice_at <= now() ORDER BY review_notice_at, id LIMIT 5`);
+  if (!rows.length) return;
+  const settings = await one(db, 'SELECT application_review_channel_id FROM cow_server');
+  for (const { id, track } of rows) {
+    try {
+      const reviewer = await guild.members.fetch({ user: config.applicationNoticeRecipientId, force: true });
+      ensure(!reviewer.user.bot, 'Application notice recipient must be a human reviewer.');
+      requireApplicationReviewer({ ...ctx, actor: reviewer });
+      const role = track === 'builder' ? 'Builder' : 'Helper';
+      const link = settings.application_review_channel_id
+        ? '\n[Open staff review](https://discord.com/channels/' + guild.id + '/' + settings.application_review_channel_id + ')'
+        : '\nOpen the staff review panel in ' + guild.name + '.';
+      const nonce = createHash('sha256').update('cow-application-submitted:' + id).digest('hex').slice(0, 24);
+      await reviewer.user.send({
+        content: 'A new **' + role + '** staff application was submitted in **' + guild.name + '**.' + link,
+        allowedMentions: { parse: [] }, nonce, enforceNonce: true,
+      });
+    } catch (error) {
+      const blocked = error instanceof UserError || [10007, 10013, 50007].includes(error.code);
+      console.warn('Application submission DM ' + (blocked ? 'unavailable' : 'will retry'), { id, code: error.code ?? error.name });
+      if (!blocked) {
+        await db.query("UPDATE staff_applications SET review_notice_at = now() + interval '2 minutes' WHERE id = $1", [id]);
+        continue;
+      }
+    }
+    await db.query('UPDATE staff_applications SET review_notice_at = NULL WHERE id = $1', [id]);
+  }
 }
 
 async function notifyRejection(ctx, id) {

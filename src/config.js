@@ -39,6 +39,7 @@ export function loadConfig(env = process.env) {
     giveawayCategoryId: raw.giveawayCategoryId,
     applicationCategoryId: raw.applicationCategoryId || null,
     applicationDeveloperRoleId: raw.applicationDeveloperRoleId || null,
+    applicationNoticeRecipientId: raw.applicationNoticeRecipientId || null,
     tradeCategoryId: raw.tradeCategoryId || null,
     payoutChannelId: raw.payoutChannelId || null,
     tradeStaffRoleIds: raw.tradeStaffRoleIds ?? [],
@@ -64,7 +65,7 @@ export function loadConfig(env = process.env) {
   for (const [label, value] of [['guildId', config.guildId], ['giveawayCategoryId', config.giveawayCategoryId], ...roles]) {
     verify(isId(value), `Set a valid Discord ID for ${label}.`);
   }
-  for (const key of ['payoutRecipientId', 'applicationCategoryId', 'tradeCategoryId', 'payoutChannelId']) {
+  for (const key of ['payoutRecipientId', 'applicationCategoryId', 'applicationNoticeRecipientId', 'tradeCategoryId', 'payoutChannelId']) {
     verify(!config[key] || isId(config[key]), 'Set a valid Discord ID for ' + key + ' or leave it empty.');
   }
   verify(!config.tradeStaffRoleIds.includes(config.guildId), 'Use a staff role for trade tickets.');

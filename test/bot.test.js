@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelType, Collection, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
-import { apply, readApplication, reviewApplication, saveApplication } from '../src/applications.js';
+import { apply, readApplication, reviewApplication, runApplicationTickets, saveApplication } from '../src/applications.js';
 import { commands } from '../src/commands.js';
 import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js';
 import { acknowledgeGiveawayProof, advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
@@ -322,7 +322,7 @@ test('migration upgrades old applications and balances in place, and can run twi
   assert.equal(old.experience, 'Original');
   assert.equal(old.ticket_version, 0);
   assert.equal(BigInt((await workerLedger(db, BUILDER)).totals.pending), 75n);
-  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM cow_schema_migrations')).count), 2);
+  assert.equal(Number((await one(db, 'SELECT count(*) AS count FROM cow_schema_migrations')).count), 3);
 });
 
 test('applications show all answers privately and concurrent duplicate or review actions cannot win twice', async (t) => {
@@ -615,6 +615,10 @@ test('Owner and configured Developer can review themselves and higher ranks with
 test('guided Helper application handles blocked DMs, resumes, opens an interview on request and advances after rejection', async (t) => {
   const db = await database(t);
   const { ctx, roleStaff, created, deleted, dms } = ticketsContext(db);
+  const alerts = [];
+  roleStaff.user.send = async (alert) => alerts.push(alert);
+  ctx.guild.members.fetch = async ({ user }) => user === OWNER ? roleStaff : ctx.actor;
+  ctx.config.applicationNoticeRecipientId = OWNER;
   const staff = { ...ctx, actor: roleStaff };
   const review = await setupApplicationReview(ctx);
   assert.equal(await setupApplicationReview(ctx), review);
@@ -642,6 +646,8 @@ test('guided Helper application handles blocked DMs, resumes, opens an interview
   await reply('abc');
   assert.match(sent.at(-1).content, /whole number/);
   assert.equal((await one(db, 'SELECT step FROM application_drafts')).step, 1);
+  await runApplicationTickets(ctx);
+  assert.deepEqual(alerts, []);
   await beginApplication(ctx, { ...request, id: String(++serial) }, 'management');
   assert.match(sent.at(-1).embeds[0].toJSON().title, /2 of 9/);
   for (const response of ['19', 'UTC+2', 'Evenings', '0', 'I helped a small server', 'I like helping',
@@ -655,6 +661,13 @@ test('guided Helper application handles blocked DMs, resumes, opens an interview
   assert.equal(app.answers.vouches, 0);
   assert(app.answers.scenario && app.answers.farm);
   assert.equal(app.ticket_version, 0);
+  await runApplicationTickets(ctx);
+  await runApplicationTickets(ctx);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].content, /new \*\*Helper\*\*/);
+  assert.match(alerts[0].content, new RegExp('/' + review + '\\)'));
+  assert.doesNotMatch(alerts[0].content, /MCPlayer|Bonemeal/);
+  assert.equal((await one(db, 'SELECT review_notice_at FROM staff_applications WHERE id = $1', [id])).review_notice_at, null);
 
   const click = (action, record = '') => ({ channelId: review, customId: ['recruit', action, record].join(':') });
   await assert.rejects(recruitmentButton(ctx, click('review')), /Only the Owner and Manager/);

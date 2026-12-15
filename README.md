@@ -143,6 +143,7 @@ Add these keys to `config.json` or `COW_CONFIG` as needed.
 | --- | --- |
 | `applicationCategoryId` | Category for application tickets. Defaults to the giveaway category. |
 | `applicationDeveloperRoleId` | Optional Developer role ID. Grants full application review access, including private interviews and applications from any staff rank. |
+| `applicationNoticeRecipientId` | Optional user ID of an authorized reviewer who receives a private DM for each new submission. The alert links to staff review. |
 | `tradeCategoryId` | Category for trade tickets. Defaults to the giveaway category. |
 | `tradeStaffRoleIds` | Extra roles allowed in trade tickets. Manager and Owner already have access. |
 | `payoutChannelId` | Optional existing payout text channel. `/payout setup` stores the current choice in the database. |
@@ -152,7 +153,7 @@ Closed ticket channels and their Discord conversations are deleted. Give The Cow
 
 ## Upgrading an existing deployment
 
-Stop the bot briefly and back up the existing database before updating files. Keep the token, configuration, and current database directory. On startup, migration `001-workflows.sql` adds application tickets, manual payouts, product prices, and trade tickets. Migration `002-recruitment.sql` adds resumable DM drafts, the review panel IDs, rejection DM status, and giveaway proof acknowledgement. Migrations run in one transaction and record their versions. Existing staff, payout, build, application, and giveaway records are retained.
+Stop the bot briefly and back up the existing database before updating files. Keep the token, configuration, and current database directory. On startup, migration `001-workflows.sql` adds application tickets, manual payouts, product prices, and trade tickets. Migration `002-recruitment.sql` adds resumable DM drafts, the review panel IDs, rejection DM status, and giveaway proof acknowledgement. Migration `003-application-notices.sql` queues DM alerts for new submissions. Migrations run in one transaction and record their versions. Existing staff, payout, build, application, and giveaway records are retained.
 
 The PostgreSQL client pool is limited to three connections with 2 MiB query work memory. Embedded PostgreSQL uses one connection and 16 MiB shared buffers. Worker history is paginated, reminder queries return up to 15 balances, and recovery jobs read bounded batches. Discord message and member caches are capped. The text advertisement requires no renderer or image buffers.
 
