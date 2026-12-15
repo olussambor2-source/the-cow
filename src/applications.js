@@ -217,11 +217,13 @@ export async function reviewApplication(ctx, id, action, ticketId = null) {
     ensure(!ticketId || row.ticket_id === ticketId, 'Review this application in its private ticket.');
     if (action === 'accept') {
       ensure(target, 'That applicant is no longer on the server.');
+      ensure(rankOf(target, config, row.track) < 0, 'The applicant already has a Discord role on this team.');
       const record = await lockStaff(tx, target, config, row.track);
-      ensure(rankOf(target, config, row.track) < 0 && !record,
-        'The applicant already has a rank recorded on this team.');
-      await tx.query('INSERT INTO staff_members (user_id, track, rank, role_synced) VALUES ($1, $2, 0, false)',
-        [target.id, row.track]);
+      ensure(!record || record.role_synced, 'A Discord role change is already pending for this applicant.');
+      // Rejoining through an approved application starts a fresh rank. Orders and payouts stay on the worker's account.
+      await tx.query(`INSERT INTO staff_members (user_id, track, rank, role_synced) VALUES ($1, $2, 0, false)
+        ON CONFLICT (user_id, track) DO UPDATE SET rank = 0, rank_since = now(), builds_in_rank = 0,
+          role_synced = false, next_sync_at = now()`, [target.id, row.track]);
     }
     const state = action === 'close' ? 'pending' : replies[action];
     await tx.query(`UPDATE staff_applications SET state = $1, reviewed_by = $2, reviewed_at = now(), closed_at = now(),

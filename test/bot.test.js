@@ -535,6 +535,41 @@ test('accepting an application assigns the starting role once, and application d
   assert.equal(added.length, 1);
 });
 
+test('a former builder can be approved again after losing their Discord rank', async (t) => {
+  const db = await database(t);
+  const applicant = fakeMember(WINNER, []);
+  const added = [];
+  applicant.roles.add = async (id) => {
+    added.push(id);
+    applicant.roles.cache.set(id, {});
+  };
+  const { ctx, roleStaff } = ticketsContext(db, applicant);
+  const reviewer = { ...ctx, actor: roleStaff };
+  const id = '100000000000000028';
+  await db.query(`INSERT INTO staff_members (user_id, track, rank, rank_since, builds_in_rank)
+    VALUES ($1, 'builder', 2, now() - interval '100 days', 4), ($1, 'management', 1, now(), 0)`, [WINNER]);
+  await db.query(`INSERT INTO staff_applications (id, user_id, track, experience)
+    VALUES ($1, $2, 'builder', 'Returning builder')`, [id, WINNER]);
+
+  applicant.roles.cache.set(TRACK.builder, {});
+  await assert.rejects(reviewApplication(reviewer, id, 'accept'), /already has a Discord role/);
+  applicant.roles.cache.delete(TRACK.builder);
+  await db.query("UPDATE staff_members SET role_synced = false WHERE user_id = $1 AND track = 'builder'", [WINNER]);
+  await assert.rejects(reviewApplication(reviewer, id, 'accept'), /role change is already pending/);
+  await db.query("UPDATE staff_members SET role_synced = true WHERE user_id = $1 AND track = 'builder'", [WINNER]);
+
+  const approvals = await Promise.allSettled([
+    reviewApplication(reviewer, id, 'accept'), reviewApplication(reviewer, id, 'accept'),
+  ]);
+  assert.equal(approvals.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.match(approvals.find(({ status }) => status === 'fulfilled').value, /Test Builder/);
+  assert.deepEqual(added, [TRACK.test]);
+  const record = await one(db, `SELECT rank, builds_in_rank, role_synced, rank_since > now() - interval '1 minute' AS fresh
+    FROM staff_members WHERE user_id = $1 AND track = 'builder'`, [WINNER]);
+  assert.deepEqual(record, { rank: 0, builds_in_rank: 0, role_synced: true, fresh: true });
+  assert.equal((await one(db, "SELECT rank FROM staff_members WHERE user_id = $1 AND track = 'management'", [WINNER])).rank, 1);
+});
+
 test('guided Helper application handles blocked DMs, resumes, opens an interview on request and advances after rejection', async (t) => {
   const db = await database(t);
   const { ctx, roleStaff, created, deleted, dms } = ticketsContext(db);
