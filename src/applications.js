@@ -18,12 +18,26 @@ export function readApplication(options) {
   ensure(/^\.?[A-Za-z0-9_][A-Za-z0-9_ ]{1,29}[A-Za-z0-9_]$/.test(ign),
     'Enter a Minecraft IGN using letters, numbers, underscores, or spaces in a Bedrock name.');
   const timezone = answer(options, 'timezone', 'timezone');
-  ensure(/^[A-Za-z0-9_+/:. -]{1,60}$/.test(timezone), 'Enter a timezone such as Europe/Paris or UTC+2.');
+  const offset = /^UTC[+-](\d{1,2})(?::([0-5]\d))?$/i.exec(timezone);
+  const timezoneInvalid = 'Enter a timezone such as Europe/Paris or UTC+2.';
+  if (offset) {
+    const hours = Number(offset[1]);
+    ensure(hours < 14 || (hours === 14 && !Number(offset[2] ?? 0)), timezoneInvalid);
+  } else {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: timezone });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      ensure(false, timezoneInvalid);
+    }
+  }
+  const age = options.getInteger('age', true);
+  ensure(Number.isInteger(age) && age >= 1 && age <= 120, 'Enter your age as a whole number between 1 and 120.');
   return {
     track: options.getString('team', true),
     experience: answer(options, 'experience', 'experience description', 5),
     answers: {
-      ign, age: options.getInteger('age', true), timezone,
+      ign, age, timezone,
       availability: answer(options, 'availability', 'availability'),
       position: answer(options, 'position', 'desired position'),
       motivation: answer(options, 'motivation', 'motivation', 5),

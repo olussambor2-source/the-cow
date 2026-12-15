@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelType, Collection, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
-import { apply, reviewApplication, saveApplication } from '../src/applications.js';
+import { apply, readApplication, reviewApplication, saveApplication } from '../src/applications.js';
 import { commands } from '../src/commands.js';
 import { connect, migrate, one, openEmbeddedDatabase } from '../src/database.js';
 import { advanceGiveaway, drawGiveaway, enterGiveaway, recordProof, runGiveaways } from '../src/giveaways.js';
@@ -460,4 +460,32 @@ test('trade buttons open one private ticket with the advertised price and reject
   assert.equal(BigInt(sale.unit_price), 16n);
   await tradeButton(ctx, { channelId: stored.ticket_id, customId: 'trade:close:' + stored.id });
   assert.equal(messages.at(-1).components.length, 0);
+});
+
+test('accepting an application assigns the starting role once, and application details are validated', async (t) => {
+  const values = {
+    team: 'builder', ign: 'MCBuilder', age: 18, timezone: 'UTC+5:30', availability: 'Evenings',
+    experience: 'Four years', position: 'Builder', motivation: 'I enjoy building',
+  };
+  assert.equal(readApplication(optionValues(values)).answers.timezone, 'UTC+5:30');
+  assert.throws(() => readApplication(optionValues({ ...values, timezone: 'Europe/Invalid' })), /Enter a timezone/);
+  assert.throws(() => readApplication(optionValues({ ...values, timezone: 'UTC+14:30' })), /Enter a timezone/);
+  const db = await database(t);
+  const applicant = fakeMember(WINNER, []);
+  const added = [];
+  applicant.roles.add = async (id) => {
+    added.push(id);
+    applicant.roles.cache.set(id, {});
+  };
+  const { ctx, roleStaff, messages } = ticketsContext(db, applicant);
+  const id = '100000000000000027';
+  await apply(ctx, { id, options: optionValues(values) });
+  const result = await reviewApplication({ ...ctx, actor: roleStaff }, id, 'accept', 'ticket-1');
+  assert.match(result, /Test Builder/);
+  assert.deepEqual(added, [TRACK.test]);
+  assert.match(messages.at(-1).embeds[0].toJSON().description, /Accepted/);
+  const member = await one(db, 'SELECT rank, role_synced FROM staff_members WHERE user_id = $1', [WINNER]);
+  assert.deepEqual(member, { rank: 0, role_synced: true });
+  await assert.rejects(reviewApplication({ ...ctx, actor: roleStaff }, id, 'accept', 'ticket-1'), /already been reviewed/);
+  assert.equal(added.length, 1);
 });
